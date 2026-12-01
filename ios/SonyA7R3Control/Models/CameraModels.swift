@@ -1,0 +1,110 @@
+import Foundation
+
+enum ConnectionState: Equatable {
+    case disconnected
+    case connecting
+    case connected
+    case simulated
+
+    var badgeTitle: String {
+        switch self {
+        case .disconnected: return "HORS LIGNE"
+        case .connecting:   return "CONNEXION..."
+        case .connected:    return "WI-FI ACTIF"
+        case .simulated:    return "SIMULATION"
+        }
+    }
+}
+
+enum ZoomDirection: String {
+    case `in` = "in"
+    case out = "out"
+}
+
+enum ZoomMovement: String {
+    case start = "start"
+    case stop = "stop"
+    case oneShot = "1shot"
+}
+
+enum TimedZoomMode: Int, CaseIterable, Identifiable {
+    case continuousSweep = 0
+    case pulseTrain = 1
+
+    var id: Int { rawValue }
+
+    var label: String {
+        switch self {
+        case .continuousSweep: return "Balayage Continu"
+        case .pulseTrain:      return "Train d'Impulsions"
+        }
+    }
+}
+
+struct TimedZoomRequest {
+    var direction: ZoomDirection = .in
+    var mode: TimedZoomMode = .continuousSweep
+    var durationSec: Double = 5.0
+    var useTargetPercent: Bool = false
+    var targetPercent: Double = 100.0
+    var pulseOnMs: Int = 90
+    var pulseOffMs: Int = 140
+}
+
+struct SsdpDiscoveryResult {
+    var ipAddress: String
+    var port: Int
+    var cameraServiceUrl: String
+    var friendlyName: String
+}
+
+struct BroadcastGuidesConfig {
+    var showSafeAction90: Bool = true
+    var showSafeTitle80: Bool = true
+    var showRuleOfThirds: Bool = true
+    var showCenterCrosshair: Bool = true
+}
+
+struct CameraState {
+    var connectionState: ConnectionState = .disconnected
+    var statusText: String = "Non connecte"
+    var cameraIp: String = "192.168.122.1"
+    var cameraPort: Int = 8080
+    var cameraEndpointUrl: String = ""
+    var liveviewUrl: String = ""
+    var cameraModel: String = "Sony ILCE-7RM3 (a7R III)"
+
+    var latencyMs: Double = 0.0
+    var batteryPercent: Int = -1
+    var cameraStatus: String = "IDLE"
+    var isRecording: Bool = false
+    var recordingElapsedSec: Double = 0.0
+    var liveviewActive: Bool = false
+
+    // Clear Image Zoom (0% = 1.00x -> 100% = 2.00x)
+    var zoomPercent: Double = 0.0
+    var timedZoomRunning: Bool = false
+    var timedZoomProgress: Double = 0.0
+    var timedZoomLabel: String = ""
+
+    // Exposition
+    var currentIso: String = "800"
+    var currentFNumber: String = "2.8"
+    var currentShutterSpeed: String = "1/100"
+    var isoCandidates: [String] = ["AUTO", "100", "200", "400", "800", "1600", "3200", "6400", "12800"]
+    var fNumberCandidates: [String] = ["1.4", "1.8", "2.0", "2.8", "4.0", "5.6", "8.0", "11", "16"]
+    var shutterSpeedCandidates: [String] = ["1/50", "1/60", "1/100", "1/125", "1/250", "1/500", "1/1000", "1/2000"]
+
+    // Touch AF (coordonnees normalisees 0..100)
+    var touchAFSet: Bool = false
+    var touchAFX: Double = 50.0
+    var touchAFY: Double = 50.0
+
+    // Metriques flux Liveview
+    var streamFps: Double = 0.0
+    var framesReceived: UInt64 = 0
+    var resyncCount: UInt64 = 0
+
+    // Journal recent
+    var recentLogs: [String] = []
+}

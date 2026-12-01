@@ -1,0 +1,440 @@
+import SwiftUI
+
+struct BroadcastControlsView: View {
+    @ObservedObject var controller: SonyWifiController
+
+    @State private var ipInput: String = "192.168.122.1"
+    @State private var portInput: String = "8080"
+    @State private var autoSimFallback: Bool = true
+
+    @State private var zoomDurationSec: Double = 5.0
+    @State private var zoomMode: TimedZoomMode = .continuousSweep
+    @State private var pulseOnMs: Int = 90
+    @State private var pulseOffMs: Int = 140
+    @State private var useTargetPercent: Bool = false
+    @State private var targetZoomPercent: Double = 100.0
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 12) {
+                wifiSection
+                zoomSection
+                exposureAndRecSection
+                guidesSection
+                logsSection
+            }
+            .padding(2)
+        }
+    }
+
+    // MARK: - 1. Connexion Wi-Fi & SSDP
+
+    private var wifiSection: some View {
+        StudioSectionCard(title: "CONNEXION WI-FI SONY a7R III") {
+            HStack(spacing: 8) {
+                TextField("IP Camera / Nokia", text: $ipInput)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+                    .padding(8)
+                    .background(BroadcastTheme.bgControl)
+                    .cornerRadius(6)
+                    .font(.callout.monospaced())
+
+                TextField("Port", text: $portInput)
+                    .keyboardType(.numberPad)
+                    .frame(width: 68)
+                    .padding(8)
+                    .background(BroadcastTheme.bgControl)
+                    .cornerRadius(6)
+                    .font(.callout.monospaced())
+            }
+
+            HStack(spacing: 8) {
+                Button("Direct a7R III") {
+                    ipInput = "192.168.122.1"
+                    portInput = "8080"
+                }
+                .buttonStyle(StudioSmallButtonStyle())
+
+                Button("Routeur Nokia") {
+                    ipInput = "192.168.1.1"
+                    portInput = "8080"
+                }
+                .buttonStyle(StudioSmallButtonStyle())
+
+                Spacer()
+            }
+
+            HStack(spacing: 8) {
+                Button("Connecter") {
+                    let p = Int(portInput) ?? 8080
+                    controller.connect(ipAddress: ipInput, port: p, autoSimFallback: autoSimFallback, runSsdpFirst: false)
+                }
+                .buttonStyle(StudioActionButtonStyle(tint: BroadcastTheme.accentCyan))
+
+                Button("Scan SSDP") {
+                    let p = Int(portInput) ?? 8080
+                    controller.connect(ipAddress: ipInput, port: p, autoSimFallback: autoSimFallback, runSsdpFirst: true)
+                }
+                .buttonStyle(StudioActionButtonStyle(tint: BroadcastTheme.bgControl))
+
+                Button("Off") {
+                    controller.disconnect()
+                }
+                .buttonStyle(StudioActionButtonStyle(tint: Color(red: 0.45, green: 0.18, blue: 0.18)))
+            }
+
+            HStack {
+                Toggle("Auto Simulation", isOn: $autoSimFallback)
+                    .font(.caption)
+                    .tint(BroadcastTheme.accentCyan)
+
+                Button("Simuler") {
+                    controller.startSimulationMode()
+                }
+                .buttonStyle(StudioSmallButtonStyle())
+            }
+
+            if controller.state.batteryPercent >= 0 {
+                HStack {
+                    Text("Batterie: \(controller.state.batteryPercent)%")
+                        .font(.caption.monospaced())
+                    ProgressView(value: Double(controller.state.batteryPercent), total: 100.0)
+                        .tint(controller.state.batteryPercent > 25 ? .green : .red)
+                }
+            }
+        }
+    }
+
+    // MARK: - 2. Zoom Camera (Clear Image Zoom)
+
+    private var zoomSection: some View {
+        StudioSectionCard(title: "ZOOM CAMERA (CLEAN HDMI 1080P)") {
+            HStack(spacing: 10) {
+                HoldZoomButton(
+                    title: "ZOOM OUT (-)",
+                    onStart: { controller.actZoom(direction: .out, movement: .start) },
+                    onStop: { controller.actZoom(direction: .out, movement: .stop) }
+                )
+
+                HoldZoomButton(
+                    title: "ZOOM IN (+)",
+                    onStart: { controller.actZoom(direction: .in, movement: .start) },
+                    onStop: { controller.actZoom(direction: .in, movement: .stop) }
+                )
+            }
+
+            HStack(spacing: 10) {
+                Button("1-Shot (-)") {
+                    controller.actZoom(direction: .out, movement: .oneShot)
+                }
+                .buttonStyle(StudioActionButtonStyle(tint: BroadcastTheme.bgControl))
+
+                Button("1-Shot (+)") {
+                    controller.actZoom(direction: .in, movement: .oneShot)
+                }
+                .buttonStyle(StudioActionButtonStyle(tint: BroadcastTheme.bgControl))
+            }
+
+            Divider().background(BroadcastTheme.border)
+
+            Text("Automate de Zoom Fluide")
+                .font(.caption.bold())
+                .foregroundColor(BroadcastTheme.accentCyan)
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("Duree travelling")
+                        .font(.caption)
+                    Spacer()
+                    Text(String(format: "%.1f s", zoomDurationSec))
+                        .font(.caption.monospaced())
+                }
+                Slider(value: $zoomDurationSec, in: 1.0...10.0, step: 0.5)
+                    .tint(BroadcastTheme.accentCyan)
+            }
+
+            Picker("Mode", selection: $zoomMode) {
+                ForEach(TimedZoomMode.allCases) { mode in
+                    Text(mode.label).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            if zoomMode == .pulseTrain {
+                Stepper("Impulsion ON: \(pulseOnMs) ms", value: $pulseOnMs, in: 35...300, step: 15)
+                    .font(.caption.monospaced())
+                Stepper("Pause OFF: \(pulseOffMs) ms", value: $pulseOffMs, in: 40...500, step: 20)
+                    .font(.caption.monospaced())
+            }
+
+            Toggle("Arret sur cible (%)", isOn: $useTargetPercent)
+                .font(.caption)
+                .tint(BroadcastTheme.accentCyan)
+
+            if useTargetPercent {
+                HStack {
+                    Text(String(format: "Cible: %.0f%%", targetZoomPercent))
+                        .font(.caption.monospaced())
+                    Slider(value: $targetZoomPercent, in: 0.0...100.0, step: 5.0)
+                        .tint(BroadcastTheme.accentCyan)
+                }
+            }
+
+            HStack(spacing: 8) {
+                Button("Push-In") {
+                    controller.startTimedZoom(buildTimedZoomRequest(direction: .in))
+                }
+                .buttonStyle(StudioActionButtonStyle(tint: BroadcastTheme.accentCyan))
+
+                Button("Pull-Out") {
+                    controller.startTimedZoom(buildTimedZoomRequest(direction: .out))
+                }
+                .buttonStyle(StudioActionButtonStyle(tint: BroadcastTheme.bgControl))
+
+                Button("STOP") {
+                    controller.stopTimedZoom()
+                }
+                .buttonStyle(StudioActionButtonStyle(tint: BroadcastTheme.tallyRed))
+            }
+        }
+    }
+
+    private func buildTimedZoomRequest(direction: ZoomDirection) -> TimedZoomRequest {
+        TimedZoomRequest(
+            direction: direction,
+            mode: zoomMode,
+            durationSec: zoomDurationSec,
+            useTargetPercent: useTargetPercent,
+            targetPercent: targetZoomPercent,
+            pulseOnMs: pulseOnMs,
+            pulseOffMs: pulseOffMs
+        )
+    }
+
+    // MARK: - 3. Exposition & Enregistrement REC
+
+    private var exposureAndRecSection: some View {
+        StudioSectionCard(title: "EXPOSITION & ENREGISTREMENT") {
+            HStack(spacing: 8) {
+                Menu {
+                    ForEach(controller.state.isoCandidates, id: \.self) { iso in
+                        Button(iso) { controller.setIsoSpeedRate(iso) }
+                    }
+                } label: {
+                    ExposurePill(label: "ISO", value: controller.state.currentIso)
+                }
+
+                Menu {
+                    ForEach(controller.state.fNumberCandidates, id: \.self) { fNum in
+                        Button("f/\(fNum)") { controller.setFNumber(fNum) }
+                    }
+                } label: {
+                    ExposurePill(label: "OUV.", value: "f/\(controller.state.currentFNumber)")
+                }
+
+                Menu {
+                    ForEach(controller.state.shutterSpeedCandidates, id: \.self) { spd in
+                        Button(spd) { controller.setShutterSpeed(spd) }
+                    }
+                } label: {
+                    ExposurePill(label: "VIT.", value: controller.state.currentShutterSpeed)
+                }
+            }
+
+            Button {
+                if controller.state.isRecording {
+                    controller.stopMovieRec()
+                } else {
+                    controller.startMovieRec()
+                }
+            } label: {
+                HStack {
+                    Image(systemName: controller.state.isRecording ? "stop.fill" : "record.circle.fill")
+                    Text(
+                        controller.state.isRecording
+                        ? "STOP REC  (\(BroadcastTheme.formatDuration(controller.state.recordingElapsedSec)))"
+                        : "REC (START MOVIE)"
+                    )
+                    .font(.headline.monospaced())
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+                .background(controller.state.isRecording ? BroadcastTheme.tallyRed : Color(red: 0.62, green: 0.12, blue: 0.12))
+                .foregroundColor(.white)
+                .cornerRadius(8)
+            }
+        }
+    }
+
+    // MARK: - 4. Guides Broadcast
+
+    private var guidesSection: some View {
+        StudioSectionCard(title: "GUIDES BROADCAST & TOUCH AF") {
+            HStack {
+                Toggle("Safe Action 90%", isOn: $controller.guides.showSafeAction90)
+                Toggle("Safe Title 80%", isOn: $controller.guides.showSafeTitle80)
+            }
+            .font(.caption)
+            .tint(BroadcastTheme.accentCyan)
+
+            HStack {
+                Toggle("Regle des tiers", isOn: $controller.guides.showRuleOfThirds)
+                Toggle("Croix centrale", isOn: $controller.guides.showCenterCrosshair)
+            }
+            .font(.caption)
+            .tint(BroadcastTheme.accentCyan)
+
+            if controller.state.touchAFSet {
+                Button("Annuler Touch AF") {
+                    controller.cancelTouchAFPosition()
+                }
+                .buttonStyle(StudioSmallButtonStyle())
+            }
+        }
+    }
+
+    // MARK: - 5. Journal JSON-RPC
+
+    private var logsSection: some View {
+        StudioSectionCard(title: "JOURNAL JSON-RPC & FLUX") {
+            Text("Trames: \(controller.state.framesReceived) | Resyncs: \(controller.state.resyncCount)")
+                .font(.caption2.monospaced())
+                .foregroundColor(.gray)
+
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 3) {
+                    ForEach(Array(controller.state.recentLogs.enumerated()), id: \.offset) { _, line in
+                        Text(line)
+                            .font(.caption2.monospaced())
+                            .foregroundColor(.white.opacity(0.85))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            }
+            .frame(height: 110)
+            .padding(6)
+            .background(Color.black.opacity(0.35))
+            .cornerRadius(6)
+        }
+    }
+}
+
+// MARK: - Composants reutilisables Studio
+
+private struct StudioSectionCard<Content: View>: View {
+    let title: String
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.caption.bold().monospaced())
+                .foregroundColor(BroadcastTheme.accentCyan)
+
+            content
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(BroadcastTheme.bgPanel)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(BroadcastTheme.border, lineWidth: 1)
+        )
+    }
+}
+
+private struct HoldZoomButton: View {
+    let title: String
+    let onStart: () -> Void
+    let onStop: () -> Void
+
+    @State private var isPressed = false
+
+    var body: some View {
+        Text(title)
+            .font(.caption.bold().monospaced())
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 12)
+            .background(isPressed ? BroadcastTheme.accentCyan : BroadcastTheme.bgControl)
+            .foregroundColor(.white)
+            .cornerRadius(7)
+            .overlay(
+                RoundedRectangle(cornerRadius: 7)
+                    .stroke(BroadcastTheme.border, lineWidth: 1)
+            )
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { _ in
+                        if !isPressed {
+                            isPressed = true
+                            onStart()
+                        }
+                    }
+                    .onEnded { _ in
+                        if isPressed {
+                            isPressed = false
+                            onStop()
+                        }
+                    }
+            )
+            .onDisappear {
+                if isPressed {
+                    isPressed = false
+                    onStop()
+                }
+            }
+    }
+}
+
+private struct ExposurePill: View {
+    let label: String
+    let value: String
+
+    var body: some View {
+        VStack(spacing: 2) {
+            Text(label)
+                .font(.caption2.monospaced())
+                .foregroundColor(.gray)
+            Text(value)
+                .font(.callout.bold().monospaced())
+                .foregroundColor(.white)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 8)
+        .background(BroadcastTheme.bgControl)
+        .cornerRadius(6)
+        .overlay(
+            RoundedRectangle(cornerRadius: 6)
+                .stroke(BroadcastTheme.border, lineWidth: 1)
+        )
+    }
+}
+
+private struct StudioActionButtonStyle: ButtonStyle {
+    let tint: Color
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.caption.bold().monospaced())
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 9)
+            .background(tint.opacity(configuration.isPressed ? 0.72 : 1.0))
+            .foregroundColor(.white)
+            .cornerRadius(6)
+    }
+}
+
+private struct StudioSmallButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.caption2.monospaced())
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(BroadcastTheme.bgControl.opacity(configuration.isPressed ? 0.65 : 1.0))
+            .foregroundColor(.white)
+            .cornerRadius(5)
+    }
+}
