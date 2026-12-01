@@ -1,0 +1,24 @@
+# Build artifacts
+build/
+out/
+cmake-build-*/
+.vs/
+
+# Compiled binaries
+*.exe
+*.dll
+*.lib
+*.a
+*.obj
+*.o
+*.pdb
+*.ilk
+
+# IDE / OS / Runtime
+*.user
+*.suo
+.vscode/
+.idea/
+imgui.ini
+.DS_Store
+Thumbs.db

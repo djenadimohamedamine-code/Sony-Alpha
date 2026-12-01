@@ -1,0 +1,30 @@
+name: Build SonyA7R3_Control (Windows)
+
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+jobs:
+  build_windows:
+    name: Build Windows x64 (MSVC C++20)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Configure CMake
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build Executable
+        run: cmake --build build --config Release --parallel
+
+      - name: Run Self-Test
+        run: .\build\Release\SonyA7R3_Control.exe --self-test
+
+      - name: Upload Windows Binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: SonyA7R3_Control-windows-x64
+          path: build/Release/SonyA7R3_Control.exe
