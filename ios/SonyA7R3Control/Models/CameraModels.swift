@@ -1,6 +1,6 @@
 import Foundation
 
-enum ConnectionState: Equatable {
+enum ConnectionState: Equatable, Sendable {
     case disconnected
     case connecting
     case connected
@@ -16,18 +16,18 @@ enum ConnectionState: Equatable {
     }
 }
 
-enum ZoomDirection: String {
+enum ZoomDirection: String, Sendable {
     case `in` = "in"
     case out = "out"
 }
 
-enum ZoomMovement: String {
+enum ZoomMovement: String, Sendable {
     case start = "start"
     case stop = "stop"
     case oneShot = "1shot"
 }
 
-enum TimedZoomMode: Int, CaseIterable, Identifiable {
+enum TimedZoomMode: Int, CaseIterable, Identifiable, Sendable {
     case continuousSweep = 0
     case pulseTrain = 1
 
@@ -41,7 +41,7 @@ enum TimedZoomMode: Int, CaseIterable, Identifiable {
     }
 }
 
-struct TimedZoomRequest {
+struct TimedZoomRequest: Sendable {
     var direction: ZoomDirection = .in
     var mode: TimedZoomMode = .continuousSweep
     var durationSec: Double = 5.0
@@ -51,7 +51,7 @@ struct TimedZoomRequest {
     var pulseOffMs: Int = 140
 }
 
-struct SsdpDiscoveryResult {
+struct SsdpDiscoveryResult: Sendable {
     var ipAddress: String
     var port: Int
     var cameraServiceUrl: String

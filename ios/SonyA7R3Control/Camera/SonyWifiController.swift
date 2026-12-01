@@ -2,6 +2,303 @@ import Darwin
 import Foundation
 import UIKit
 
+/// Parametre JSON-RPC Sendable pour la file de commandes reseau.
+private enum RpcParam: Sendable {
+    case string(String)
+    case double(Double)
+    case bool(Bool)
+
+    var jsonValue: Any {
+        switch self {
+        case .string(let s): return s
+        case .double(let d): return d
+        case .bool(let b):   return b
+        }
+    }
+}
+
+private struct RpcResponse: Sendable {
+    var ok: Bool = false
+    var latencyMs: Double = 0.0
+    var rawData: Data?
+    var error: String = ""
+
+    func parsedJson() -> [String: Any]? {
+        guard let rawData else { return nil }
+        return (try? JSONSerialization.jsonObject(with: rawData)) as? [String: Any]
+    }
+}
+
+private final class RpcResultBox: @unchecked Sendable {
+    var value = RpcResponse()
+}
+
+/// Etat de session et simulation partage entre threads hors de l'isolation @MainActor.
+private final class SessionStorage: @unchecked Sendable {
+    private let lock = NSLock()
+
+    private var sessionActive = false
+    private var stopRequested = false
+    private var simActive = false
+    private var simZoomMoving = false
+    private var simZoomDirection = 0 // -1 out, 0 idle, +1 in
+    private var simZoomPercent = 0.0
+    private var latestRealZoomPercent = 0.0
+    private var simIso = "800"
+    private var simIsRecording = false
+    private var simTouchAFSet = false
+    private var simTouchAFX = 50.0
+    private var simTouchAFY = 50.0
+
+    private var activeHost = "192.168.122.1"
+    private var activePort = 8080
+    private var activeRpcPath = "/sony/camera"
+    private var rpcRequestId = 1
+    private var connectGeneration: UInt64 = 0
+
+    func beginConnect() -> UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        connectGeneration += 1
+        stopRequested = false
+        return connectGeneration
+    }
+
+    func isConnectCancelled(gen: UInt64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return stopRequested || (gen != connectGeneration)
+    }
+
+    func beginDisconnect() {
+        lock.lock()
+        defer { lock.unlock() }
+        connectGeneration += 1
+        sessionActive = false
+        stopRequested = true
+        simActive = false
+        simZoomMoving = false
+        simZoomDirection = 0
+    }
+
+    func beginStopWorkers() {
+        lock.lock()
+        defer { lock.unlock() }
+        sessionActive = false
+        stopRequested = true
+        simActive = false
+        simZoomMoving = false
+        simZoomDirection = 0
+    }
+
+    func finishStopWorkers() {
+        lock.lock()
+        defer { lock.unlock() }
+        stopRequested = false
+    }
+
+    func setEndpoint(host: String, port: Int, path: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        activeHost = host
+        activePort = port
+        activeRpcPath = path
+    }
+
+    func nextRpcEndpointAndId() -> (host: String, port: Int, path: String, reqId: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        rpcRequestId += 1
+        return (activeHost, activePort, activeRpcPath, rpcRequestId)
+    }
+
+    func activateRealSessionIfNotCancelled(gen: UInt64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if stopRequested || gen != connectGeneration {
+            return false
+        }
+        sessionActive = true
+        simActive = false
+        return true
+    }
+
+    func activateSimulation(
+        zoomPercent: Double,
+        iso: String,
+        isRecording: Bool,
+        touchAFSet: Bool,
+        touchAFX: Double,
+        touchAFY: Double
+    ) {
+        lock.lock()
+        defer { lock.unlock() }
+        sessionActive = true
+        stopRequested = false
+        simActive = true
+        simZoomMoving = false
+        simZoomDirection = 0
+        simZoomPercent = zoomPercent
+        simIso = iso
+        simIsRecording = isRecording
+        simTouchAFSet = touchAFSet
+        simTouchAFX = touchAFX
+        simTouchAFY = touchAFY
+    }
+
+    func stepSimulationFrame(dt: Double) -> (
+        active: Bool,
+        zoomPercent: Double,
+        iso: String,
+        isRecording: Bool,
+        touchAFSet: Bool,
+        touchAFX: Double,
+        touchAFY: Double
+    ) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard simActive && !stopRequested else {
+            return (false, 0, "800", false, false, 50, 50)
+        }
+        if simZoomMoving && simZoomDirection != 0 {
+            simZoomPercent = max(0.0, min(100.0, simZoomPercent + Double(simZoomDirection) * dt * 31.25))
+        }
+        return (true, simZoomPercent, simIso, simIsRecording, simTouchAFSet, simTouchAFX, simTouchAFY)
+    }
+
+    func isSessionAndCommandAllowed() -> (active: Bool, isSim: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (sessionActive && !stopRequested, simActive)
+    }
+
+    func applySimZoom(direction: ZoomDirection, movement: ZoomMovement) -> Double {
+        lock.lock()
+        defer { lock.unlock() }
+        switch movement {
+        case .start:
+            simZoomDirection = (direction == .in) ? 1 : -1
+            simZoomMoving = true
+        case .stop:
+            simZoomMoving = false
+            simZoomDirection = 0
+        case .oneShot:
+            let delta = (direction == .in) ? 3.5 : -3.5
+            simZoomPercent = max(0.0, min(100.0, simZoomPercent + delta))
+        }
+        return simZoomPercent
+    }
+
+    func updateRealZoom(_ zoom: Double) {
+        lock.lock()
+        defer { lock.unlock() }
+        latestRealZoomPercent = zoom
+    }
+
+    func currentZoom() -> Double {
+        lock.lock()
+        defer { lock.unlock() }
+        return simActive ? simZoomPercent : latestRealZoomPercent
+    }
+
+    func setTouchAF(set: Bool, x: Double, y: Double) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        simTouchAFSet = set
+        simTouchAFX = x
+        simTouchAFY = y
+        return simActive
+    }
+
+    func setSimIso(_ iso: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        simIso = iso
+        return simActive
+    }
+
+    func setSimRecording(_ rec: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        simIsRecording = rec
+    }
+
+    func isSimActive() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return simActive
+    }
+}
+
+/// Etat du sequenceur de zoom programme protege par son propre NSLock hors de @MainActor.
+private final class SequencerStorage: @unchecked Sendable {
+    private let lock = NSLock()
+
+    private var zoomSeqGeneration: UInt64 = 0
+    private var zoomSeqRunning = false
+    private var zoomSeqMotorActive = false
+    private var lastZoomDir: ZoomDirection = .in
+    private var zoomSeqSemaphore: DispatchSemaphore?
+
+    func setLastDirection(_ dir: ZoomDirection) {
+        lock.lock()
+        defer { lock.unlock() }
+        lastZoomDir = dir
+    }
+
+    func beginSequence(direction: ZoomDirection, semaphore: DispatchSemaphore) -> UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        zoomSeqGeneration += 1
+        zoomSeqRunning = true
+        zoomSeqMotorActive = false
+        lastZoomDir = direction
+        zoomSeqSemaphore = semaphore
+        return zoomSeqGeneration
+    }
+
+    func cancelAndInspectStop() -> (semaphore: DispatchSemaphore?, shouldSendStop: Bool, dirToStop: ZoomDirection) {
+        lock.lock()
+        defer { lock.unlock() }
+        zoomSeqGeneration += 1
+        let sem = zoomSeqSemaphore
+        let shouldSendStop = zoomSeqMotorActive
+        let dir = lastZoomDir
+        zoomSeqRunning = false
+        zoomSeqMotorActive = false
+        return (sem, shouldSendStop, dir)
+    }
+
+    func isSequenceCancelled(sequenceId: UInt64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return zoomSeqGeneration != sequenceId
+    }
+
+    func markMotorStarted(direction: ZoomDirection) {
+        lock.lock()
+        defer { lock.unlock() }
+        lastZoomDir = direction
+        zoomSeqMotorActive = true
+    }
+
+    func takeMotorActive() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        let wasActive = zoomSeqMotorActive
+        zoomSeqMotorActive = false
+        return wasActive
+    }
+
+    func finishIfCurrent(sequenceId: UInt64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard zoomSeqGeneration == sequenceId else { return false }
+        zoomSeqRunning = false
+        return true
+    }
+}
+
 /// Parseur XML leger pour extraire friendlyName et l'URL ScalarWebAPI camera
 /// depuis la description UPnP renvoyee par SSDP.
 private final class ScalarWebXmlParser: NSObject, XMLParserDelegate {
@@ -70,36 +367,10 @@ final class SonyWifiController: ObservableObject {
     @Published private(set) var liveviewImage: UIImage?
     @Published var guides = BroadcastGuidesConfig()
 
-    private let liveviewParser = LiveviewBinaryParser()
-    private let commandQueue = DispatchQueue(label: "com.mimo.sonya7r3.rpc.commands")
-    private let sessionLock = NSLock()
-    private let seqLock = NSLock()
-
-    // Etat interne thread-safe (accede uniquement via methodes synchrones)
-    private var sessionActive = false
-    private var stopRequested = false
-    private var simActive = false
-    private var simZoomMoving = false
-    private var simZoomDirection = 0 // -1 out, 0 idle, +1 in
-    private var simZoomPercent = 0.0
-    private var latestRealZoomPercent = 0.0
-    private var simIso = "800"
-    private var simIsRecording = false
-    private var simTouchAFSet = false
-    private var simTouchAFX = 50.0
-    private var simTouchAFY = 50.0
-
-    private var activeHost = "192.168.122.1"
-    private var activePort = 8080
-    private var activeRpcPath = "/sony/camera"
-    private var rpcRequestId = 1
-
-    private var connectGeneration: UInt64 = 0
-    private var zoomSeqGeneration: UInt64 = 0
-    private var zoomSeqRunning = false
-    private var zoomSeqMotorActive = false
-    private var lastZoomDir: ZoomDirection = .in
-    private var zoomSeqSemaphore: DispatchSemaphore?
+    private nonisolated let liveviewParser = LiveviewBinaryParser()
+    private nonisolated let commandQueue = DispatchQueue(label: "com.mimo.sonya7r3.rpc.commands")
+    private nonisolated let sessionStorage = SessionStorage()
+    private nonisolated let sequencerStorage = SequencerStorage()
 
     private var recStartTime: Date?
     private var recTimer: Timer?
@@ -111,11 +382,11 @@ final class SonyWifiController: ObservableObject {
         appendLog("Controleur iOS Sony ILCE-7RM3 initialise.")
     }
 
-    private func setupLiveviewCallbacks() {
-        liveviewParser.onFrameDecoded = { [weak self] image, metrics in
+    private nonisolated func setupLiveviewCallbacks() {
+        liveviewParser.onFrameDecoded = { [weak self] cgImage, metrics in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                self.liveviewImage = image
+                self.liveviewImage = UIImage(cgImage: cgImage)
                 self.state.streamFps = metrics.fps
                 self.state.framesReceived = metrics.framesReceived
                 self.state.resyncCount = metrics.resyncCount
@@ -129,41 +400,27 @@ final class SonyWifiController: ObservableObject {
         }
     }
 
-    // MARK: - Helpers synchrones de verrouillage (compatibles Swift Concurrency / noasync)
-
-    private nonisolated func withSessionLock<T>(_ body: () -> T) -> T {
-        sessionLock.lock()
-        defer { sessionLock.unlock() }
-        return body()
-    }
-
-    private nonisolated func withSeqLock<T>(_ body: () -> T) -> T {
-        seqLock.lock()
-        defer { seqLock.unlock() }
-        return body()
-    }
+    // MARK: - Helpers nonisolated (delegues a SessionStorage / SequencerStorage)
 
     private nonisolated func isConnectCancelled(gen: UInt64) -> Bool {
-        withSessionLock { stopRequested || (gen != connectGeneration) }
+        sessionStorage.isConnectCancelled(gen: gen)
     }
 
     private nonisolated func isSessionAndCommandAllowed() -> (active: Bool, isSim: Bool) {
-        withSessionLock { (sessionActive && !stopRequested, simActive) }
+        sessionStorage.isSessionAndCommandAllowed()
     }
 
     private nonisolated func setEndpoint(host: String, port: Int, path: String) {
-        withSessionLock {
-            activeHost = host
-            activePort = port
-            activeRpcPath = path
-        }
+        sessionStorage.setEndpoint(host: host, port: port, path: path)
     }
 
     private nonisolated func nextRpcEndpointAndId() -> (host: String, port: Int, path: String, reqId: Int) {
-        withSessionLock {
-            rpcRequestId += 1
-            return (activeHost, activePort, activeRpcPath, rpcRequestId)
-        }
+        sessionStorage.nextRpcEndpointAndId()
+    }
+
+    private nonisolated func extractPath(from urlString: String) -> String? {
+        guard let url = URL(string: urlString) else { return nil }
+        return url.path.isEmpty ? "/sony/camera" : url.path
     }
 
     private nonisolated func logFromBackground(_ msg: String) {
@@ -191,11 +448,7 @@ final class SonyWifiController: ObservableObject {
         state.cameraPort = targetPort
         state.statusText = runSsdpFirst ? "Scan SSDP en cours..." : "Connexion a \(targetIp)..."
 
-        let myGen: UInt64 = withSessionLock {
-            connectGeneration += 1
-            stopRequested = false
-            return connectGeneration
-        }
+        let myGen = sessionStorage.beginConnect()
 
         Task.detached(priority: .userInitiated) { [weak self] in
             guard let self else { return }
@@ -203,7 +456,7 @@ final class SonyWifiController: ObservableObject {
             if runSsdpFirst {
                 if let discovered = await self.discoverCamera(timeoutSeconds: 2) {
                     if self.isConnectCancelled(gen: myGen) { return }
-                    let path = await self.extractPath(from: discovered.cameraServiceUrl) ?? "/sony/camera"
+                    let path = self.extractPath(from: discovered.cameraServiceUrl) ?? "/sony/camera"
                     if await self.initializeRealSession(
                         host: discovered.ipAddress,
                         port: discovered.port,
@@ -250,14 +503,7 @@ final class SonyWifiController: ObservableObject {
     func disconnect() {
         let wasConnected = (state.connectionState == .connected)
 
-        withSessionLock {
-            connectGeneration += 1
-            sessionActive = false
-            stopRequested = true
-            simActive = false
-            simZoomMoving = false
-            simZoomDirection = 0
-        }
+        sessionStorage.beginDisconnect()
 
         if wasConnected {
             Task.detached { [weak self] in
@@ -276,13 +522,7 @@ final class SonyWifiController: ObservableObject {
     }
 
     private func stopAllWorkers() {
-        withSessionLock {
-            sessionActive = false
-            stopRequested = true
-            simActive = false
-            simZoomMoving = false
-            simZoomDirection = 0
-        }
+        sessionStorage.beginStopWorkers()
 
         stopTimedZoom()
         pollingTask?.cancel()
@@ -293,14 +533,7 @@ final class SonyWifiController: ObservableObject {
         simTimer = nil
         stopRecTimer()
 
-        withSessionLock {
-            stopRequested = false
-        }
-    }
-
-    private func extractPath(from urlString: String) -> String? {
-        guard let url = URL(string: urlString) else { return nil }
-        return url.path.isEmpty ? "/sony/camera" : url.path
+        sessionStorage.finishStopWorkers()
     }
 
     // MARK: - Decouverte SSDP (239.255.255.250:1900)
@@ -432,7 +665,12 @@ final class SonyWifiController: ObservableObject {
 
     // MARK: - Initialisation Session Sony HTTP JSON-RPC
 
-    private func initializeRealSession(host: String, port: Int, rpcPath: String, gen: UInt64) async -> Bool {
+    private nonisolated func initializeRealSession(
+        host: String,
+        port: Int,
+        rpcPath: String,
+        gen: UInt64
+    ) async -> Bool {
         setEndpoint(host: host, port: port, path: rpcPath)
         logFromBackground("Tentative JSON-RPC sur http://\(host):\(port)\(rpcPath)")
 
@@ -449,22 +687,16 @@ final class SonyWifiController: ObservableObject {
         let lvRes = await sendJsonRpc(method: "startLiveview", params: [], timeoutSec: 2.0)
         var streamUrl = "http://\(host):\(port)/liveview/liveviewstream"
         if lvRes.ok,
-           let json = lvRes.json,
+           let json = lvRes.parsedJson(),
            let resultArr = json["result"] as? [Any],
            let first = resultArr.first as? String,
            !first.isEmpty {
             streamUrl = first
         }
 
-        let activated = withSessionLock { () -> Bool in
-            if stopRequested || gen != connectGeneration {
-                return false
-            }
-            sessionActive = true
-            simActive = false
-            return true
+        guard sessionStorage.activateRealSessionIfNotCancelled(gen: gen) else {
+            return false
         }
-        guard activated else { return false }
 
         let finalStreamUrl = streamUrl
         await MainActor.run {
@@ -477,10 +709,10 @@ final class SonyWifiController: ObservableObject {
             self.state.statusText = "Connecte Wi-Fi (\(host):\(port))"
             self.state.latencyMs = lvRes.ok ? lvRes.latencyMs : recRes.latencyMs
             self.appendLog("Session Sony active. Liveview: \(finalStreamUrl)")
+            self.startEventPollingLoop(gen: gen)
         }
 
         liveviewParser.start(urlString: finalStreamUrl)
-        startEventPollingLoop(gen: gen)
         return true
     }
 
@@ -494,13 +726,22 @@ final class SonyWifiController: ObservableObject {
                 if self.isConnectCancelled(gen: gen) { break }
 
                 let timeout = firstSnapshot ? 2.5 : 12.0
-                let res = await self.sendJsonRpc(method: "getEvent", params: [!firstSnapshot], timeoutSec: timeout)
+                let res = await self.sendJsonRpc(
+                    method: "getEvent",
+                    params: [.bool(!firstSnapshot)],
+                    timeoutSec: timeout
+                )
                 if Task.isCancelled || self.isConnectCancelled(gen: gen) { break }
 
-                if res.ok, let json = res.json {
+                if res.ok, let rawData = res.rawData {
                     firstSnapshot = false
                     consecutiveFailures = 0
-                    await self.applyGetEvent(json: json, latencyMs: res.latencyMs)
+                    let lat = res.latencyMs
+                    await MainActor.run {
+                        if let json = (try? JSONSerialization.jsonObject(with: rawData)) as? [String: Any] {
+                            self.applyGetEvent(json: json, latencyMs: lat)
+                        }
+                    }
                 } else {
                     consecutiveFailures += 1
                     if consecutiveFailures >= 3 {
@@ -554,11 +795,11 @@ final class SonyWifiController: ObservableObject {
                 if let z = item["zoomPosition"] as? Double {
                     let clamped = max(0.0, min(100.0, z))
                     state.zoomPercent = clamped
-                    withSessionLock { latestRealZoomPercent = clamped }
+                    sessionStorage.updateRealZoom(clamped)
                 } else if let zInt = item["zoomPosition"] as? Int {
                     let clamped = max(0.0, min(100.0, Double(zInt)))
                     state.zoomPercent = clamped
-                    withSessionLock { latestRealZoomPercent = clamped }
+                    sessionStorage.updateRealZoom(clamped)
                 }
 
             case "batteryInfo":
@@ -605,19 +846,14 @@ final class SonyWifiController: ObservableObject {
     // MARK: - Simulation / Camera Virtuelle 16:9
 
     private func activateSimulation(reason: String) {
-        withSessionLock {
-            sessionActive = true
-            stopRequested = false
-            simActive = true
-            simZoomMoving = false
-            simZoomDirection = 0
-            simZoomPercent = state.zoomPercent
-            simIso = state.currentIso
-            simIsRecording = state.isRecording
-            simTouchAFSet = state.touchAFSet
-            simTouchAFX = state.touchAFX
-            simTouchAFY = state.touchAFY
-        }
+        sessionStorage.activateSimulation(
+            zoomPercent: state.zoomPercent,
+            iso: state.currentIso,
+            isRecording: state.isRecording,
+            touchAFSet: state.touchAFSet,
+            touchAFX: state.touchAFX,
+            touchAFY: state.touchAFY
+        )
 
         state.connectionState = .simulated
         state.statusText = reason
@@ -629,8 +865,28 @@ final class SonyWifiController: ObservableObject {
         state.latencyMs = 9.5
         appendLog(reason)
 
+        let storage = sessionStorage
+        let timer = Self.makeSimulationTimer(storage: storage) { [weak self] cgImg, zPct, lat, fps, count in
+            Task { @MainActor [weak self] in
+                guard let self, self.state.connectionState == .simulated else { return }
+                self.liveviewImage = UIImage(cgImage: cgImg)
+                self.state.zoomPercent = zPct
+                self.state.latencyMs = lat
+                self.state.streamFps = fps
+                self.state.framesReceived = count
+            }
+        }
+        simTimer = timer
+        timer.resume()
+    }
+
+    private nonisolated static func makeSimulationTimer(
+        storage: SessionStorage,
+        onFrame: @escaping @Sendable (CGImage, Double, Double, Double, UInt64) -> Void
+    ) -> DispatchSourceTimer {
         let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .userInitiated))
         timer.schedule(deadline: .now(), repeating: .milliseconds(33))
+
         var animTime = 0.0
         var lastTick = CFAbsoluteTimeGetCurrent()
         var frameCount: UInt64 = 0
@@ -638,44 +894,23 @@ final class SonyWifiController: ObservableObject {
         var fpsWindowStart = CFAbsoluteTimeGetCurrent()
         var measuredFps = 30.0
 
-        timer.setEventHandler { [weak self] in
-            guard let self else { return }
+        timer.setEventHandler {
             let now = CFAbsoluteTimeGetCurrent()
             let dt = max(0.001, min(0.1, now - lastTick))
             lastTick = now
             animTime += dt
 
-            let simSnapshot = self.withSessionLock { () -> (Bool, Double, String, Bool, Bool, Double, Double) in
-                let isSim = self.simActive && !self.stopRequested
-                if !isSim {
-                    return (false, 0, "800", false, false, 50, 50)
-                }
-                if self.simZoomMoving && self.simZoomDirection != 0 {
-                    self.simZoomPercent = max(
-                        0.0,
-                        min(100.0, self.simZoomPercent + Double(self.simZoomDirection) * dt * 31.25)
-                    )
-                }
-                return (
-                    true,
-                    self.simZoomPercent,
-                    self.simIso,
-                    self.simIsRecording,
-                    self.simTouchAFSet,
-                    self.simTouchAFX,
-                    self.simTouchAFY
-                )
-            }
-            guard simSnapshot.0 else { return }
+            let snap = storage.stepSimulationFrame(dt: dt)
+            guard snap.active else { return }
 
             guard let img = SimulationFrameRenderer.renderFrame(
                 animTime: animTime,
-                zoomPercent: simSnapshot.1,
-                iso: simSnapshot.2,
-                isRecording: simSnapshot.3,
-                touchAFSet: simSnapshot.4,
-                touchAFX: simSnapshot.5,
-                touchAFY: simSnapshot.6
+                zoomPercent: snap.zoomPercent,
+                iso: snap.iso,
+                isRecording: snap.isRecording,
+                touchAFSet: snap.touchAFSet,
+                touchAFX: snap.touchAFX,
+                touchAFY: snap.touchAFY
             ) else {
                 return
             }
@@ -689,20 +924,9 @@ final class SonyWifiController: ObservableObject {
             }
 
             let lat = 9.0 + 2.4 * sin(animTime * 1.7)
-            let fpsSnapshot = measuredFps
-            let countSnapshot = frameCount
-
-            Task { @MainActor [weak self] in
-                guard let self, self.state.connectionState == .simulated else { return }
-                self.liveviewImage = img
-                self.state.zoomPercent = simSnapshot.1
-                self.state.latencyMs = lat
-                self.state.streamFps = fpsSnapshot
-                self.state.framesReceived = countSnapshot
-            }
+            onFrame(img, snap.zoomPercent, lat, measuredFps, frameCount)
         }
-        simTimer = timer
-        timer.resume()
+        return timer
     }
 
     // MARK: - Commandes Camera (actZoom, Sequenceur, Touch AF, Exposition, REC)
@@ -711,30 +935,19 @@ final class SonyWifiController: ObservableObject {
         let status = isSessionAndCommandAllowed()
         guard status.active else { return }
 
-        withSeqLock { lastZoomDir = direction }
+        sequencerStorage.setLastDirection(direction)
 
         if status.isSim {
-            let zNow = withSessionLock { () -> Double in
-                switch movement {
-                case .start:
-                    simZoomDirection = (direction == .in) ? 1 : -1
-                    simZoomMoving = true
-                case .stop:
-                    simZoomMoving = false
-                    simZoomDirection = 0
-                case .oneShot:
-                    let delta = (direction == .in) ? 3.5 : -3.5
-                    simZoomPercent = max(0.0, min(100.0, simZoomPercent + delta))
-                }
-                return simZoomPercent
-            }
-
+            let zNow = sessionStorage.applySimZoom(direction: direction, movement: movement)
             state.zoomPercent = zNow
             appendLog("SIM actZoom([\"\(direction.rawValue)\", \"\(movement.rawValue)\"])")
             return
         }
 
-        enqueueJsonRpc(method: "actZoom", params: [direction.rawValue, movement.rawValue]) { [weak self] res in
+        enqueueJsonRpc(
+            method: "actZoom",
+            params: [.string(direction.rawValue), .string(movement.rawValue)]
+        ) { [weak self] res in
             if res.ok {
                 self?.logFromBackground("actZoom([\"\(direction.rawValue)\", \"\(movement.rawValue)\"]) OK (\(Int(res.latencyMs)) ms)")
             } else {
@@ -749,14 +962,7 @@ final class SonyWifiController: ObservableObject {
         stopTimedZoom()
 
         let semaphore = DispatchSemaphore(value: 0)
-        let seqId = withSeqLock { () -> UInt64 in
-            zoomSeqGeneration += 1
-            zoomSeqRunning = true
-            zoomSeqMotorActive = false
-            lastZoomDir = request.direction
-            zoomSeqSemaphore = semaphore
-            return zoomSeqGeneration
-        }
+        let seqId = sequencerStorage.beginSequence(direction: request.direction, semaphore: semaphore)
 
         state.timedZoomRunning = true
         state.timedZoomProgress = 0.0
@@ -770,24 +976,15 @@ final class SonyWifiController: ObservableObject {
     }
 
     func stopTimedZoom() {
-        let stopInfo = withSeqLock { () -> (DispatchSemaphore?, Bool, ZoomDirection) in
-            zoomSeqGeneration += 1
-            let sem = zoomSeqSemaphore
-            let shouldSendStop = zoomSeqMotorActive
-            let dirToStop = lastZoomDir
-            zoomSeqRunning = false
-            zoomSeqMotorActive = false
-            return (sem, shouldSendStop, dirToStop)
-        }
-
-        stopInfo.0?.signal()
+        let stopInfo = sequencerStorage.cancelAndInspectStop()
+        stopInfo.semaphore?.signal()
 
         state.timedZoomRunning = false
         state.timedZoomProgress = 0.0
         state.timedZoomLabel = ""
 
-        if stopInfo.1 && isSessionAndCommandAllowed().active {
-            actZoom(direction: stopInfo.2, movement: .stop)
+        if stopInfo.shouldSendStop && isSessionAndCommandAllowed().active {
+            actZoom(direction: stopInfo.dirToStop, movement: .stop)
         }
     }
 
@@ -800,17 +997,11 @@ final class SonyWifiController: ObservableObject {
         let startTime = CFAbsoluteTimeGetCurrent()
 
         func shouldAbort() -> Bool {
-            let stopped = !isSessionAndCommandAllowed().active
-            let cancelled = withSeqLock { zoomSeqGeneration != sequenceId }
-            return stopped || cancelled
+            !isSessionAndCommandAllowed().active || sequencerStorage.isSequenceCancelled(sequenceId: sequenceId)
         }
 
         func stopMotorIfActive() {
-            let wasMotorActive = withSeqLock { () -> Bool in
-                let prev = zoomSeqMotorActive
-                zoomSeqMotorActive = false
-                return prev
-            }
+            let wasMotorActive = sequencerStorage.takeMotorActive()
             if wasMotorActive && isSessionAndCommandAllowed().active {
                 Task { @MainActor [weak self] in
                     self?.actZoom(direction: request.direction, movement: .stop)
@@ -818,19 +1009,12 @@ final class SonyWifiController: ObservableObject {
             }
         }
 
-        func currentZoom() -> Double {
-            withSessionLock { simActive ? simZoomPercent : latestRealZoomPercent }
-        }
-
         let dirTxt = request.direction == .in ? "Push-In" : "Pull-Out"
         logFromBackground("Sequenceur Zoom demarre : \(dirTxt) \(String(format: "%.1fs", totalSec))")
 
         if request.mode == .continuousSweep {
             if !shouldAbort() {
-                withSeqLock {
-                    lastZoomDir = request.direction
-                    zoomSeqMotorActive = true
-                }
+                sequencerStorage.markMotorStarted(direction: request.direction)
                 Task { @MainActor [weak self] in
                     self?.actZoom(direction: request.direction, movement: .start)
                 }
@@ -843,7 +1027,7 @@ final class SonyWifiController: ObservableObject {
                 }
                 if progress >= 1.0 { break }
 
-                let z = currentZoom()
+                let z = sessionStorage.currentZoom()
                 if request.useTargetPercent {
                     if request.direction == .in && z >= request.targetPercent { break }
                     if request.direction == .out && z <= request.targetPercent { break }
@@ -863,10 +1047,7 @@ final class SonyWifiController: ObservableObject {
                 let progress = max(0.0, min(1.0, (CFAbsoluteTimeGetCurrent() - startTime) / totalSec))
                 if progress >= 1.0 { break }
 
-                withSeqLock {
-                    lastZoomDir = request.direction
-                    zoomSeqMotorActive = true
-                }
+                sequencerStorage.markMotorStarted(direction: request.direction)
                 Task { @MainActor [weak self] in
                     self?.actZoom(direction: request.direction, movement: .start)
                 }
@@ -881,7 +1062,7 @@ final class SonyWifiController: ObservableObject {
                     self?.state.timedZoomProgress = nowProgress
                 }
 
-                let z = currentZoom()
+                let z = sessionStorage.currentZoom()
                 if request.direction == .in && z >= 99.8 { break }
                 if request.direction == .out && z <= 0.2 { break }
 
@@ -890,13 +1071,7 @@ final class SonyWifiController: ObservableObject {
             stopMotorIfActive()
         }
 
-        let finishedNormally = withSeqLock { () -> Bool in
-            guard zoomSeqGeneration == sequenceId else { return false }
-            zoomSeqRunning = false
-            return true
-        }
-
-        if finishedNormally {
+        if sequencerStorage.finishIfCurrent(sequenceId: sequenceId) {
             Task { @MainActor [weak self] in
                 self?.state.timedZoomRunning = false
                 self?.state.timedZoomProgress = 0.0
@@ -914,31 +1089,22 @@ final class SonyWifiController: ObservableObject {
         state.touchAFX = cx
         state.touchAFY = cy
 
-        let isSim = withSessionLock { () -> Bool in
-            simTouchAFSet = true
-            simTouchAFX = cx
-            simTouchAFY = cy
-            return simActive
-        }
-
-        if isSim {
+        if sessionStorage.setTouchAF(set: true, x: cx, y: cy) {
             appendLog("SIM setTouchAFPosition(\(Int(cx))%, \(Int(cy))%)")
             return
         }
 
-        enqueueJsonRpc(method: "setTouchAFPosition", params: [cx, cy]) { [weak self] res in
+        enqueueJsonRpc(
+            method: "setTouchAFPosition",
+            params: [.double(cx), .double(cy)]
+        ) { [weak self] res in
             self?.logFromBackground(res.ok ? "TouchAF OK [\(Int(cx)), \(Int(cy))]" : "TouchAF erreur: \(res.error)")
         }
     }
 
     func cancelTouchAFPosition() {
         state.touchAFSet = false
-        let isSim = withSessionLock { () -> Bool in
-            simTouchAFSet = false
-            return simActive
-        }
-
-        if isSim {
+        if sessionStorage.setTouchAF(set: false, x: state.touchAFX, y: state.touchAFY) {
             appendLog("SIM cancelTouchAFPosition()")
             return
         }
@@ -947,51 +1113,40 @@ final class SonyWifiController: ObservableObject {
 
     func setIsoSpeedRate(_ iso: String) {
         state.currentIso = iso
-        let isSim = withSessionLock { () -> Bool in
-            simIso = iso
-            return simActive
-        }
-
-        if isSim {
+        if sessionStorage.setSimIso(iso) {
             appendLog("SIM setIsoSpeedRate(\(iso))")
             return
         }
-        enqueueJsonRpc(method: "setIsoSpeedRate", params: [iso]) { [weak self] res in
+        enqueueJsonRpc(method: "setIsoSpeedRate", params: [.string(iso)]) { [weak self] res in
             self?.logFromBackground(res.ok ? "ISO -> \(iso)" : "ISO erreur: \(res.error)")
         }
     }
 
     func setFNumber(_ fNumber: String) {
         state.currentFNumber = fNumber
-        let isSim = withSessionLock { simActive }
-
-        if isSim {
+        if sessionStorage.isSimActive() {
             appendLog("SIM setFNumber(f/\(fNumber))")
             return
         }
-        enqueueJsonRpc(method: "setFNumber", params: [fNumber]) { [weak self] res in
+        enqueueJsonRpc(method: "setFNumber", params: [.string(fNumber)]) { [weak self] res in
             self?.logFromBackground(res.ok ? "Ouverture -> f/\(fNumber)" : "Ouverture erreur: \(res.error)")
         }
     }
 
     func setShutterSpeed(_ shutter: String) {
         state.currentShutterSpeed = shutter
-        let isSim = withSessionLock { simActive }
-
-        if isSim {
+        if sessionStorage.isSimActive() {
             appendLog("SIM setShutterSpeed(\(shutter))")
             return
         }
-        enqueueJsonRpc(method: "setShutterSpeed", params: [shutter]) { [weak self] res in
+        enqueueJsonRpc(method: "setShutterSpeed", params: [.string(shutter)]) { [weak self] res in
             self?.logFromBackground(res.ok ? "Vitesse -> \(shutter)" : "Vitesse erreur: \(res.error)")
         }
     }
 
     func startMovieRec() {
-        let isSim = withSessionLock { simActive }
-
-        if isSim {
-            withSessionLock { simIsRecording = true }
+        if sessionStorage.isSimActive() {
+            sessionStorage.setSimRecording(true)
             state.isRecording = true
             state.cameraStatus = "MovieRecording"
             startRecTimer()
@@ -1015,10 +1170,8 @@ final class SonyWifiController: ObservableObject {
     }
 
     func stopMovieRec() {
-        let isSim = withSessionLock { simActive }
-
-        if isSim {
-            withSessionLock { simIsRecording = false }
+        if sessionStorage.isSimActive() {
+            sessionStorage.setSimRecording(false)
             state.isRecording = false
             state.cameraStatus = "IDLE"
             stopRecTimer()
@@ -1043,23 +1196,11 @@ final class SonyWifiController: ObservableObject {
 
     // MARK: - HTTP JSON-RPC
 
-    private struct RpcResponse {
-        var ok: Bool = false
-        var latencyMs: Double = 0.0
-        var json: [String: Any]?
-        var error: String = ""
-    }
-
-    private final class RpcResultBox: @unchecked Sendable {
-        var value = RpcResponse()
-    }
-
     private nonisolated func enqueueJsonRpc(
         method: String,
-        params: [Any],
+        params: [RpcParam],
         completion: @escaping @Sendable (RpcResponse) -> Void
     ) {
-        let paramsCopy = params
         commandQueue.async { [weak self] in
             guard let self else { return }
             guard self.isSessionAndCommandAllowed().active else { return }
@@ -1072,7 +1213,7 @@ final class SonyWifiController: ObservableObject {
 
             let bodyObj: [String: Any] = [
                 "method": method,
-                "params": paramsCopy,
+                "params": params.map(\.jsonValue),
                 "id": endpoint.reqId,
                 "version": "1.0"
             ]
@@ -1098,11 +1239,11 @@ final class SonyWifiController: ObservableObject {
                 } else if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
                     box.value = RpcResponse(latencyMs: latency, error: "HTTP \(http.statusCode)")
                 } else if let data,
-                          let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                          let parsed = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
                     if let rpcErr = parsed["error"] {
                         box.value = RpcResponse(latencyMs: latency, error: "\(rpcErr)")
                     } else {
-                        box.value = RpcResponse(ok: true, latencyMs: latency, json: parsed)
+                        box.value = RpcResponse(ok: true, latencyMs: latency, rawData: data)
                     }
                 } else {
                     box.value = RpcResponse(latencyMs: latency, error: "JSON invalide")
@@ -1115,7 +1256,7 @@ final class SonyWifiController: ObservableObject {
         }
     }
 
-    private nonisolated func sendJsonRpc(method: String, params: [Any], timeoutSec: Double) async -> RpcResponse {
+    private nonisolated func sendJsonRpc(method: String, params: [RpcParam], timeoutSec: Double) async -> RpcResponse {
         let endpoint = nextRpcEndpointAndId()
         guard let url = URL(string: "http://\(endpoint.host):\(endpoint.port)\(endpoint.path)") else {
             return RpcResponse(error: "URL RPC invalide")
@@ -1123,7 +1264,7 @@ final class SonyWifiController: ObservableObject {
 
         let bodyObj: [String: Any] = [
             "method": method,
-            "params": params,
+            "params": params.map(\.jsonValue),
             "id": endpoint.reqId,
             "version": "1.0"
         ]
@@ -1145,13 +1286,13 @@ final class SonyWifiController: ObservableObject {
                 let code = (response as? HTTPURLResponse)?.statusCode ?? -1
                 return RpcResponse(latencyMs: latency, error: "HTTP \(code)")
             }
-            guard let parsed = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            guard let parsed = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
                 return RpcResponse(latencyMs: latency, error: "JSON invalide")
             }
             if let err = parsed["error"] {
                 return RpcResponse(latencyMs: latency, error: "\(err)")
             }
-            return RpcResponse(ok: true, latencyMs: latency, json: parsed)
+            return RpcResponse(ok: true, latencyMs: latency, rawData: data)
         } catch {
             let latency = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
             return RpcResponse(latencyMs: latency, error: error.localizedDescription)

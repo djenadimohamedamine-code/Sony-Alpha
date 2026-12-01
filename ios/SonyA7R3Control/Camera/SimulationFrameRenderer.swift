@@ -12,7 +12,7 @@ enum SimulationFrameRenderer {
         touchAFSet: Bool,
         touchAFX: Double,
         touchAFY: Double
-    ) -> UIImage? {
+    ) -> CGImage? {
         let width = 960
         let height = 540
         let w = CGFloat(width)
@@ -168,7 +168,6 @@ enum SimulationFrameRenderer {
             ctx.strokePath()
         }
 
-        guard let cgImage = ctx.makeImage() else { return nil }
-        return UIImage(cgImage: cgImage)
+        return ctx.makeImage()
     }
 }

@@ -1,7 +1,7 @@
 import Foundation
 import UIKit
 
-struct LiveviewMetrics {
+struct LiveviewMetrics: Sendable {
     var framesReceived: UInt64 = 0
     var resyncCount: UInt64 = 0
     var fps: Double = 0.0
@@ -11,7 +11,7 @@ struct LiveviewMetrics {
 /// - Common Header (8 octets) : 0xFF | 0x01 (JPEG) ou 0x02 (FrameInfo) | seq(2 BE) | ts(4 BE)
 /// - Payload Header (128 octets) : "$5hy" (0x24 0x35 0x68 0x79) | jpegSize(3 BE) | padding(1) | reserved(120)
 /// - Payload Data (jpegSize) + Padding (paddingSize)
-final class LiveviewBinaryParser: NSObject, URLSessionDataDelegate {
+final class LiveviewBinaryParser: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private enum ParseState {
         case waitingHeaders
         case waitingPayload
@@ -44,8 +44,8 @@ final class LiveviewBinaryParser: NSObject, URLSessionDataDelegate {
     private var fpsWindowStart = CFAbsoluteTimeGetCurrent()
     private var currentFps: Double = 0.0
 
-    var onFrameDecoded: ((UIImage, LiveviewMetrics) -> Void)?
-    var onStreamConnected: ((Bool) -> Void)?
+    var onFrameDecoded: (@Sendable (CGImage, LiveviewMetrics) -> Void)?
+    var onStreamConnected: (@Sendable (Bool) -> Void)?
 
     func start(urlString: String) {
         stop()
@@ -242,8 +242,8 @@ final class LiveviewBinaryParser: NSObject, URLSessionDataDelegate {
                 if pendingPayloadType == 0x01 && pendingPayloadSize >= 4 {
                     if rxBuffer[rxReadPos] == 0xFF && rxBuffer[rxReadPos + 1] == 0xD8 {
                         let jpegData = Data(rxBuffer[rxReadPos..<(rxReadPos + pendingPayloadSize)])
-                        if let image = UIImage(data: jpegData) {
-                            publishFrame(image)
+                        if let cgImage = UIImage(data: jpegData)?.cgImage {
+                            publishFrame(cgImage)
                         }
                     } else {
                         resyncCount += 1
@@ -281,7 +281,7 @@ final class LiveviewBinaryParser: NSObject, URLSessionDataDelegate {
         }
     }
 
-    private func publishFrame(_ image: UIImage) {
+    private func publishFrame(_ image: CGImage) {
         framesReceived += 1
         fpsWindowFrames += 1
 
