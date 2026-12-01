@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <string>
 
@@ -561,6 +562,16 @@ void UIController::renderControlSidebar(
 
         if (ImGui::SliderFloat("Nettete GLSL", &sharpenAmount_, 0.0f, 1.0f, "%.2f")) {
             videoEngine.setSharpenAmount(sharpenAmount_);
+        }
+
+        int fboPresetIdx = (videoEngine.getOutputWidth() >= 1920u) ? 1 : 0;
+        const char* fboPresets[] = {"1280x720 (Studio HD)", "1920x1080 (Full HD)"};
+        if (ImGui::Combo("Resolution FBO", &fboPresetIdx, fboPresets, 2)) {
+            videoEngine.setOutputPreset(
+                fboPresetIdx == 1
+                    ? video::OutputResolution::FullHD1080
+                    : video::OutputResolution::HD720
+            );
         }
 
         ImGui::Text("Pivot actif: X=%.2f  Y=%.2f", interp.getCurrentPivotX(), interp.getCurrentPivotY());

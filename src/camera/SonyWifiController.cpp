@@ -343,10 +343,13 @@ std::optional<SsdpDiscoveryResult> SonyWifiController::discoverCamera(int timeou
 }
 
 void SonyWifiController::stopAllWorkers() {
-    stopTimedZoom();
+    sessionActive_.store(false, std::memory_order_release);
     stopRequested_.store(true, std::memory_order_release);
     simActive_.store(false, std::memory_order_release);
+    simZoomMoving_.store(false, std::memory_order_release);
+    simZoomDirection_.store(0, std::memory_order_release);
 
+    stopTimedZoom();
     liveviewParser_.stopStream();
 
     if (connectThread_.joinable()) {
@@ -358,6 +361,13 @@ void SonyWifiController::stopAllWorkers() {
     if (simulationThread_.joinable()) {
         simulationThread_.join();
     }
+
+    {
+        std::lock_guard<std::mutex> lock(cmdMutex_);
+        std::queue<std::function<void()>> empty;
+        std::swap(cmdQueue_, empty);
+    }
+
     stopRequested_.store(false, std::memory_order_release);
 }
 
@@ -437,8 +447,10 @@ void SonyWifiController::connectWorker(
             state_.latencyMs = 11.4;
         }
         simActive_.store(true, std::memory_order_release);
+        sessionActive_.store(true, std::memory_order_release);
         simulationThread_ = std::thread(&SonyWifiController::simulationLoop, this);
     } else {
+        sessionActive_.store(false, std::memory_order_release);
         std::lock_guard<std::mutex> lock(stateMutex_);
         state_.connectionState = ConnectionState::Disconnected;
         state_.statusText = "Echec connexion (" + ipAddress + ")";
@@ -503,6 +515,7 @@ bool SonyWifiController::initializeRealCameraSession(
     appendLog("Session Sony active. Liveview: " + liveviewUrl);
 
     // 3. Demarre le parseur binaire MJPEG Liveview dans son thread dedie
+    sessionActive_.store(true, std::memory_order_release);
     liveviewParser_.startStream(liveviewUrl);
 
     // 4. Demarre le thread de polling getEvent
@@ -527,17 +540,20 @@ void SonyWifiController::startSimulationMode(const std::string& reason) {
 
     appendLog(reason);
     simActive_.store(true, std::memory_order_release);
+    sessionActive_.store(true, std::memory_order_release);
     simulationThread_ = std::thread(&SonyWifiController::simulationLoop, this);
 }
 
 void SonyWifiController::disconnect() {
-    if (getSnapshot().connectionState == ConnectionState::Connected) {
+    const bool wasConnected = (getSnapshot().connectionState == ConnectionState::Connected);
+
+    // Desactive immediatement la session avant tout arret de workers pour empecher
+    // tout envoi tardif de commande actZoom pendant ou apres la deconnexion.
+    sessionActive_.store(false, std::memory_order_release);
+    stopRequested_.store(true, std::memory_order_release);
+
+    if (wasConnected) {
         sendJsonRpc("stopLiveview", "[]", 800);
-    }
-    {
-        std::lock_guard<std::mutex> lock(cmdMutex_);
-        std::queue<std::function<void()>> empty;
-        std::swap(cmdQueue_, empty);
     }
     stopAllWorkers();
 
@@ -755,7 +771,16 @@ void SonyWifiController::setSimulatedZoomClamped(float newZoom) {
 }
 
 void SonyWifiController::actZoom(ZoomDirection direction, ZoomMovement movement) {
-    lastZoomDir_ = direction;
+    if (!sessionActive_.load(std::memory_order_acquire) ||
+        stopRequested_.load(std::memory_order_acquire)) {
+        return;
+    }
+
+    {
+        std::lock_guard<std::mutex> seqLock(zoomSeqMutex_);
+        lastZoomDir_ = direction;
+    }
+
     const std::string dirStr = (direction == ZoomDirection::In) ? "in" : "out";
     std::string moveStr = "1shot";
     if (movement == ZoomMovement::Start) moveStr = "start";
@@ -778,6 +803,10 @@ void SonyWifiController::actZoom(ZoomDirection direction, ZoomMovement movement)
 
     const std::string params = "[\"" + dirStr + "\",\"" + moveStr + "\"]";
     enqueueCommand([this, params, dirStr, moveStr]() {
+        if (!sessionActive_.load(std::memory_order_acquire) ||
+            stopRequested_.load(std::memory_order_acquire)) {
+            return;
+        }
         auto res = sendJsonRpc("actZoom", params, 1500);
         if (res.ok) {
             appendLog("actZoom([\"" + dirStr + "\", \"" + moveStr + "\"]) OK (" +
@@ -789,9 +818,22 @@ void SonyWifiController::actZoom(ZoomDirection direction, ZoomMovement movement)
 }
 
 void SonyWifiController::startTimedZoom(const TimedZoomRequest& request) {
+    if (!sessionActive_.load(std::memory_order_acquire) ||
+        stopRequested_.load(std::memory_order_acquire)) {
+        return;
+    }
+
     stopTimedZoom();
 
-    const uint64_t gen = zoomSeqGeneration_.fetch_add(1, std::memory_order_acq_rel) + 1;
+    uint64_t gen = 0;
+    {
+        std::lock_guard<std::mutex> seqLock(zoomSeqMutex_);
+        gen = ++zoomSeqGeneration_;
+        zoomSeqRunning_ = true;
+        zoomSeqMotorActive_ = false;
+        lastZoomDir_ = request.direction;
+    }
+
     {
         std::lock_guard<std::mutex> lock(stateMutex_);
         state_.timedZoomRunning = true;
@@ -805,24 +847,38 @@ void SonyWifiController::startTimedZoom(const TimedZoomRequest& request) {
 }
 
 void SonyWifiController::stopTimedZoom() {
-    zoomSeqGeneration_.fetch_add(1, std::memory_order_acq_rel);
+    {
+        std::lock_guard<std::mutex> seqLock(zoomSeqMutex_);
+        ++zoomSeqGeneration_;
+    }
     zoomSeqCv_.notify_all();
 
     if (zoomSeqThread_.joinable()) {
         zoomSeqThread_.join();
     }
 
-    bool wasRunning = false;
+    bool shouldSendStop = false;
+    ZoomDirection dirToStop = ZoomDirection::In;
+    {
+        std::lock_guard<std::mutex> seqLock(zoomSeqMutex_);
+        shouldSendStop = zoomSeqMotorActive_;
+        dirToStop = lastZoomDir_;
+        zoomSeqRunning_ = false;
+        zoomSeqMotorActive_ = false;
+    }
+
     {
         std::lock_guard<std::mutex> lock(stateMutex_);
-        wasRunning = state_.timedZoomRunning;
         state_.timedZoomRunning = false;
         state_.timedZoomProgress = 0.0f;
         state_.timedZoomLabel.clear();
     }
 
-    if (wasRunning) {
-        actZoom(lastZoomDir_, ZoomMovement::Stop);
+    // N'envoie jamais actZoom("stop") si la session est arretee ou en cours de deconnexion
+    if (shouldSendStop &&
+        sessionActive_.load(std::memory_order_acquire) &&
+        !stopRequested_.load(std::memory_order_acquire)) {
+        actZoom(dirToStop, ZoomMovement::Stop);
     }
 }
 
@@ -831,12 +887,31 @@ void SonyWifiController::timedZoomWorker(TimedZoomRequest request, uint64_t sequ
     const auto startTime = std::chrono::steady_clock::now();
     const auto totalDur = std::chrono::duration<double>(totalSec);
 
-    auto shouldAbort = [this, sequenceId]() {
+    auto shouldAbortLocked = [this, sequenceId]() {
         return stopRequested_.load(std::memory_order_acquire) ||
-               zoomSeqGeneration_.load(std::memory_order_acquire) != sequenceId;
+               !sessionActive_.load(std::memory_order_acquire) ||
+               zoomSeqGeneration_ != sequenceId;
     };
 
-    lastZoomDir_ = request.direction;
+    auto shouldAbort = [this, &shouldAbortLocked]() {
+        std::lock_guard<std::mutex> seqLock(zoomSeqMutex_);
+        return shouldAbortLocked();
+    };
+
+    auto stopMotorIfActive = [this, dir = request.direction]() {
+        bool wasMotorActive = false;
+        {
+            std::lock_guard<std::mutex> seqLock(zoomSeqMutex_);
+            wasMotorActive = zoomSeqMotorActive_;
+            zoomSeqMotorActive_ = false;
+        }
+        if (wasMotorActive &&
+            sessionActive_.load(std::memory_order_acquire) &&
+            !stopRequested_.load(std::memory_order_acquire)) {
+            actZoom(dir, ZoomMovement::Stop);
+        }
+    };
+
     appendLog(
         std::string("Sequenceur Zoom demarre : ") +
         (request.direction == ZoomDirection::In ? "Push-In " : "Pull-Out ") +
@@ -844,7 +919,14 @@ void SonyWifiController::timedZoomWorker(TimedZoomRequest request, uint64_t sequ
     );
 
     if (request.mode == TimedZoomMode::ContinuousSweep) {
-        actZoom(request.direction, ZoomMovement::Start);
+        if (!shouldAbort()) {
+            {
+                std::lock_guard<std::mutex> seqLock(zoomSeqMutex_);
+                lastZoomDir_ = request.direction;
+                zoomSeqMotorActive_ = true;
+            }
+            actZoom(request.direction, ZoomMovement::Start);
+        }
 
         while (!shouldAbort()) {
             const auto elapsed = std::chrono::steady_clock::now() - startTime;
@@ -876,10 +958,10 @@ void SonyWifiController::timedZoomWorker(TimedZoomRequest request, uint64_t sequ
             }
 
             std::unique_lock<std::mutex> lk(zoomSeqMutex_);
-            zoomSeqCv_.wait_for(lk, std::chrono::milliseconds(20), [&]() { return shouldAbort(); });
+            zoomSeqCv_.wait_for(lk, std::chrono::milliseconds(20), [&]() { return shouldAbortLocked(); });
         }
 
-        actZoom(request.direction, ZoomMovement::Stop);
+        stopMotorIfActive();
     } else {
         // Mode train d'impulsions programmees (PulseTrain) pour travelling ultra-lent
         const int onMs = std::clamp(request.pulseOnMs, 30, 500);
@@ -892,12 +974,19 @@ void SonyWifiController::timedZoomWorker(TimedZoomRequest request, uint64_t sequ
                 break;
             }
 
+            {
+                std::lock_guard<std::mutex> seqLock(zoomSeqMutex_);
+                lastZoomDir_ = request.direction;
+                zoomSeqMotorActive_ = true;
+            }
             actZoom(request.direction, ZoomMovement::Start);
+
             {
                 std::unique_lock<std::mutex> lk(zoomSeqMutex_);
-                zoomSeqCv_.wait_for(lk, std::chrono::milliseconds(onMs), [&]() { return shouldAbort(); });
+                zoomSeqCv_.wait_for(lk, std::chrono::milliseconds(onMs), [&]() { return shouldAbortLocked(); });
             }
-            actZoom(request.direction, ZoomMovement::Stop);
+
+            stopMotorIfActive();
 
             if (shouldAbort()) {
                 break;
@@ -915,11 +1004,22 @@ void SonyWifiController::timedZoomWorker(TimedZoomRequest request, uint64_t sequ
             if (request.direction == ZoomDirection::Out && snap.zoomPercent <= 0.2f) break;
 
             std::unique_lock<std::mutex> lk(zoomSeqMutex_);
-            zoomSeqCv_.wait_for(lk, std::chrono::milliseconds(offMs), [&]() { return shouldAbort(); });
+            zoomSeqCv_.wait_for(lk, std::chrono::milliseconds(offMs), [&]() { return shouldAbortLocked(); });
+        }
+
+        stopMotorIfActive();
+    }
+
+    bool finishedNormally = false;
+    {
+        std::lock_guard<std::mutex> seqLock(zoomSeqMutex_);
+        if (zoomSeqGeneration_ == sequenceId) {
+            zoomSeqRunning_ = false;
+            finishedNormally = true;
         }
     }
 
-    if (zoomSeqGeneration_.load(std::memory_order_acquire) == sequenceId) {
+    if (finishedNormally) {
         std::lock_guard<std::mutex> lock(stateMutex_);
         state_.timedZoomRunning = false;
         state_.timedZoomProgress = 0.0f;

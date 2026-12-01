@@ -223,6 +223,7 @@ private:
     CameraState state_;
 
     std::atomic<bool> stopRequested_{false};
+    std::atomic<bool> sessionActive_{false};
     std::atomic<int> rpcRequestId_{1};
     std::atomic<bool> simActive_{false};
     std::atomic<bool> simZoomMoving_{false};
@@ -247,11 +248,13 @@ private:
     std::thread eventThread_;
     std::thread simulationThread_;
 
-    // Sequenceur de zoom programme (annulation instantanee par condition_variable)
+    // Sequenceur de zoom programme (acces protege par zoomSeqMutex_)
     std::mutex zoomSeqMutex_;
     std::condition_variable zoomSeqCv_;
     std::thread zoomSeqThread_;
-    std::atomic<uint64_t> zoomSeqGeneration_{0};
+    uint64_t zoomSeqGeneration_ = 0;
+    bool zoomSeqRunning_ = false;
+    bool zoomSeqMotorActive_ = false;
     ZoomDirection lastZoomDir_ = ZoomDirection::In;
 
     // Chronometre d'enregistrement

@@ -1,8 +1,30 @@
 #include "video/VideoEngine.hpp"
 #include "video/GlLoader.hpp"
 
+#ifndef GL_UNPACK_ROW_LENGTH
+#define GL_UNPACK_ROW_LENGTH 0x0CF2
+#endif
+#ifndef GL_UNPACK_SKIP_ROWS
+#define GL_UNPACK_SKIP_ROWS 0x0CF3
+#endif
+#ifndef GL_UNPACK_SKIP_PIXELS
+#define GL_UNPACK_SKIP_PIXELS 0x0CF4
+#endif
+
+#if defined(_MSC_VER)
+#pragma warning(push, 0)
+#elif defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
+#pragma GCC diagnostic ignored "-Wunused-but-set-variable"
+#endif
 #define STB_IMAGE_IMPLEMENTATION
 #include <stb_image.h>
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#elif defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 
 #include <algorithm>
 #include <array>
@@ -89,6 +111,12 @@ bool VideoEngine::initialize() {
         return false;
     }
 
+    GLint glMaxTex = 4096;
+    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &glMaxTex);
+    if (glMaxTex > 0) {
+        maxTextureDimension_ = std::min<uint32_t>(8192u, static_cast<uint32_t>(glMaxTex));
+    }
+
     glGenTextures(1, &inputTexture_);
     glBindTexture(GL_TEXTURE_2D, inputTexture_);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
@@ -101,15 +129,41 @@ bool VideoEngine::initialize() {
     for (size_t i = 3; i < blank.size(); i += 4) {
         blank[i] = 255;
     }
-    uploadRgbaPixels(blank.data(), 16, 9);
+    if (!uploadRgbaPixels(blank.data(), 16, 9)) {
+        shutdown();
+        return false;
+    }
 
-    if (!ensureFramebufferSize(1280, 720)) {
+    // FBO verrouille a 1280x720 par defaut (ou 1920x1080 si configure avant initialize)
+    if (!ensureFramebufferSize(outputWidth_, outputHeight_)) {
         shutdown();
         return false;
     }
 
     initialized_ = true;
     return true;
+}
+
+bool VideoEngine::setOutputPreset(OutputResolution preset) {
+    if (preset == OutputResolution::FullHD1080) {
+        return setOutputResolution(1920, 1080);
+    }
+    return setOutputResolution(1280, 720);
+}
+
+bool VideoEngine::setOutputResolution(uint32_t width, uint32_t height) {
+    if (width != 1280u && width != 1920u) {
+        width = std::clamp(width, 64u, std::min(1920u, maxTextureDimension_));
+    }
+    if (height != 720u && height != 1080u) {
+        height = std::clamp(height, 64u, std::min(1080u, maxTextureDimension_));
+    }
+    if (!initialized_) {
+        outputWidth_ = width;
+        outputHeight_ = height;
+        return true;
+    }
+    return ensureFramebufferSize(width, height);
 }
 
 void VideoEngine::shutdown() {
@@ -293,9 +347,28 @@ bool VideoEngine::ensureFramebufferSize(uint32_t width, uint32_t height) {
     return true;
 }
 
-void VideoEngine::uploadRgbaPixels(const uint8_t* pixels, uint32_t width, uint32_t height) {
+bool VideoEngine::uploadRgbaPixels(const uint8_t* pixels, uint32_t width, uint32_t height) {
+    if (pixels == nullptr || width == 0 || height == 0 ||
+        width > maxTextureDimension_ || height > maxTextureDimension_) {
+        return false;
+    }
+
     glBindTexture(GL_TEXTURE_2D, inputTexture_);
+
+    // Sauvegarde et reinitialise l'etat d'unpack OpenGL (Dear ImGui peut modifier GL_UNPACK_ROW_LENGTH)
+    GLint prevAlignment = 4;
+    GLint prevRowLength = 0;
+    GLint prevSkipRows = 0;
+    GLint prevSkipPixels = 0;
+    glGetIntegerv(GL_UNPACK_ALIGNMENT, &prevAlignment);
+    glGetIntegerv(GL_UNPACK_ROW_LENGTH, &prevRowLength);
+    glGetIntegerv(GL_UNPACK_SKIP_ROWS, &prevSkipRows);
+    glGetIntegerv(GL_UNPACK_SKIP_PIXELS, &prevSkipPixels);
+
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+    glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
 
     if (width != sourceWidth_ || height != sourceHeight_) {
         sourceWidth_ = width;
@@ -324,6 +397,12 @@ void VideoEngine::uploadRgbaPixels(const uint8_t* pixels, uint32_t width, uint32
             pixels
         );
     }
+
+    glPixelStorei(GL_UNPACK_SKIP_PIXELS, prevSkipPixels);
+    glPixelStorei(GL_UNPACK_SKIP_ROWS, prevSkipRows);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, prevRowLength);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, prevAlignment);
+    return true;
 }
 
 bool VideoEngine::uploadFrame(const sony::LiveviewFrame& frame) {
@@ -345,7 +424,7 @@ bool VideoEngine::uploadFrame(const sony::LiveviewFrame& frame) {
             &w,
             &h,
             &channels,
-            4
+            4 // Force RGBA8 (4 octets/pixel) quel que soit le format JPEG source
         );
         if (decoded == nullptr || w <= 0 || h <= 0) {
             if (decoded != nullptr) {
@@ -354,23 +433,28 @@ bool VideoEngine::uploadFrame(const sony::LiveviewFrame& frame) {
             return false;
         }
 
-        uploadRgbaPixels(decoded, static_cast<uint32_t>(w), static_cast<uint32_t>(h));
+        const bool uploaded = uploadRgbaPixels(decoded, static_cast<uint32_t>(w), static_cast<uint32_t>(h));
         stbi_image_free(decoded);
-        hasFrameUploaded_ = true;
-        // Adapte le FBO en 16:9 HD tout en respectant la resolution recue
-        ensureFramebufferSize(std::max(1280u, static_cast<uint32_t>(w)),
-                              std::max(720u, static_cast<uint32_t>(h)));
-        return true;
+        if (uploaded) {
+            hasFrameUploaded_ = true;
+        }
+        return uploaded;
     }
 
-    if (frame.rgbaData.size() < static_cast<size_t>(frame.width) * frame.height * 4 ||
-        frame.width == 0 || frame.height == 0) {
+    if (frame.width == 0 || frame.height == 0 ||
+        frame.width > maxTextureDimension_ || frame.height > maxTextureDimension_) {
+        return false;
+    }
+    const size_t requiredBytes =
+        static_cast<size_t>(frame.width) * static_cast<size_t>(frame.height) * 4u;
+    if (frame.rgbaData.size() < requiredBytes) {
         return false;
     }
 
-    uploadRgbaPixels(frame.rgbaData.data(), frame.width, frame.height);
+    if (!uploadRgbaPixels(frame.rgbaData.data(), frame.width, frame.height)) {
+        return false;
+    }
     hasFrameUploaded_ = true;
-    ensureFramebufferSize(frame.width, frame.height);
     return true;
 }
 

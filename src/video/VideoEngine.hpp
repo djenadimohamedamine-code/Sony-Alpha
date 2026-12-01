@@ -9,13 +9,18 @@
 
 namespace video {
 
+enum class OutputResolution {
+    HD720,
+    FullHD1080
+};
+
 /**
  * @brief Moteur de decodage JPEG (stb_image) et rendu GPU OpenGL 3.3 Core.
  *
  * Prend les trames Liveview (JPEG Wi-Fi ou RGBA Simulation), les televerse vers
  * une texture OpenGL source, puis applique un shader GLSL de zoom numerique
- * temps reel autour d'un pivot (X, Y) dans un Framebuffer (FBO) 16:9 pret
- * a etre affiche par Dear ImGui.
+ * temps reel autour d'un pivot (X, Y) dans un Framebuffer (FBO) 16:9 stable
+ * (1280x720 par defaut, ou 1920x1080 sur demande) pret pour Dear ImGui.
  */
 class VideoEngine {
 public:
@@ -34,6 +39,13 @@ public:
      * @brief Libere toutes les ressources GPU OpenGL.
      */
     void shutdown();
+
+    /**
+     * @brief Definit explicitement la resolution stable du FBO de sortie
+     *        (1280x720 par defaut ou 1920x1080 si demande).
+     */
+    bool setOutputPreset(OutputResolution preset);
+    bool setOutputResolution(uint32_t width, uint32_t height);
 
     /**
      * @brief Met a jour la texture source si la trame contient un JPEG ou du RGBA valide.
@@ -63,7 +75,7 @@ private:
     bool createShaderProgram();
     bool createQuadGeometry();
     bool ensureFramebufferSize(uint32_t width, uint32_t height);
-    void uploadRgbaPixels(const uint8_t* pixels, uint32_t width, uint32_t height);
+    bool uploadRgbaPixels(const uint8_t* pixels, uint32_t width, uint32_t height);
 
     struct Impl;
     std::unique_ptr<Impl> impl_;
@@ -83,6 +95,7 @@ private:
     int32_t locTexelSize_ = -1;
     int32_t locSharpen_ = -1;
 
+    uint32_t maxTextureDimension_ = 4096;
     uint32_t sourceWidth_ = 0;
     uint32_t sourceHeight_ = 0;
     uint32_t outputWidth_ = 1280;
