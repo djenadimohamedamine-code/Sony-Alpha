@@ -446,7 +446,7 @@ final class SonyWifiController: ObservableObject {
         state.connectionState = .connecting
         state.cameraIp = targetIp
         state.cameraPort = targetPort
-        state.statusText = runSsdpFirst ? "Scan SSDP en cours..." : "Connexion a \(targetIp)..."
+        state.statusText = runSsdpFirst ? "Scan SSDP + HTTP en cours..." : "Connexion a \(targetIp)..."
 
         let myGen = sessionStorage.beginConnect()
 
@@ -488,7 +488,9 @@ final class SonyWifiController: ObservableObject {
             } else {
                 await MainActor.run {
                     self.state.connectionState = .disconnected
-                    self.state.statusText = "Echec connexion (\(targetIp))"
+                    self.state.statusText = runSsdpFirst
+                        ? "Aucune camera trouvee (SSDP + HTTP)"
+                        : "Echec connexion (\(targetIp):\(targetPort))"
                     self.appendLog("Echec connexion vers \(targetIp):\(targetPort).")
                 }
             }
@@ -536,131 +538,298 @@ final class SonyWifiController: ObservableObject {
         sessionStorage.finishStopWorkers()
     }
 
-    // MARK: - Decouverte SSDP (239.255.255.250:1900)
+    // MARK: - Decouverte SSDP (239.255.255.250:1900) + Fallback Scan HTTP local
 
     func discoverCamera(timeoutSeconds: Int = 2) async -> SsdpDiscoveryResult? {
         await Task.detached(priority: .userInitiated) { [weak self] () -> SsdpDiscoveryResult? in
-            let sock = Darwin.socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
-            guard sock >= 0 else {
-                self?.logFromBackground("SSDP erreur : creation socket UDP impossible.")
-                return nil
-            }
-            defer { Darwin.close(sock) }
+            guard let self else { return nil }
+            self.logFromBackground("Scan reseau : SSDP UDP (1.2 s) puis fallback HTTP local...")
 
-            var timeout = timeval(tv_sec: timeoutSeconds, tv_usec: 0)
-            _ = Darwin.setsockopt(
-                sock,
-                SOL_SOCKET,
-                SO_RCVTIMEO,
-                &timeout,
-                socklen_t(MemoryLayout<timeval>.size)
-            )
-
-            var ttl: CInt = 2
-            _ = Darwin.setsockopt(
-                sock,
-                IPPROTO_IP,
-                IP_MULTICAST_TTL,
-                &ttl,
-                socklen_t(MemoryLayout<CInt>.size)
-            )
-
-            var mcastAddr = sockaddr_in()
-            mcastAddr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-            mcastAddr.sin_family = sa_family_t(AF_INET)
-            mcastAddr.sin_port = UInt16(1900).bigEndian
-            _ = "239.255.255.250".withCString { cstr in
-                inet_pton(AF_INET, cstr, &mcastAddr.sin_addr)
+            if let ssdpResult = await self.discoverViaSsdpUdp(timeoutNs: 1_200_000_000) {
+                return ssdpResult
             }
 
-            let msearch =
-                "M-SEARCH * HTTP/1.1\r\n" +
-                "HOST: 239.255.255.250:1900\r\n" +
-                "MAN: \"ssdp:discover\"\r\n" +
-                "MX: 1\r\n" +
-                "ST: urn:schemas-sony-com:service:ScalarWebAPI:1\r\n\r\n"
+            self.logFromBackground("SSDP sans reponse -> lancement du scan HTTP local...")
+            return await self.discoverViaHttpSubnetScan()
+        }.value
+    }
 
-            let sentBytes: Int = msearch.withCString { cstr in
-                withUnsafePointer(to: &mcastAddr) { ptr in
-                    ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-                        Darwin.sendto(
-                            sock,
-                            cstr,
-                            Int(strlen(cstr)),
-                            0,
-                            sockPtr,
-                            socklen_t(MemoryLayout<sockaddr_in>.size)
-                        )
+    private nonisolated func discoverViaSsdpUdp(timeoutNs: UInt64) async -> SsdpDiscoveryResult? {
+        await withTaskGroup(of: SsdpDiscoveryResult?.self) { group in
+            group.addTask { [weak self] in
+                let sock = Darwin.socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
+                guard sock >= 0 else {
+                    self?.logFromBackground("SSDP erreur : creation socket UDP impossible.")
+                    return nil
+                }
+                defer { Darwin.close(sock) }
+
+                var timeout = timeval(tv_sec: 1, tv_usec: 200_000)
+                _ = Darwin.setsockopt(
+                    sock,
+                    SOL_SOCKET,
+                    SO_RCVTIMEO,
+                    &timeout,
+                    socklen_t(MemoryLayout<timeval>.size)
+                )
+
+                var ttl: CInt = 2
+                _ = Darwin.setsockopt(
+                    sock,
+                    IPPROTO_IP,
+                    IP_MULTICAST_TTL,
+                    &ttl,
+                    socklen_t(MemoryLayout<CInt>.size)
+                )
+
+                var mcastAddr = sockaddr_in()
+                mcastAddr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+                mcastAddr.sin_family = sa_family_t(AF_INET)
+                mcastAddr.sin_port = UInt16(1900).bigEndian
+                _ = "239.255.255.250".withCString { cstr in
+                    inet_pton(AF_INET, cstr, &mcastAddr.sin_addr)
+                }
+
+                let msearch =
+                    "M-SEARCH * HTTP/1.1\r\n" +
+                    "HOST: 239.255.255.250:1900\r\n" +
+                    "MAN: \"ssdp:discover\"\r\n" +
+                    "MX: 1\r\n" +
+                    "ST: urn:schemas-sony-com:service:ScalarWebAPI:1\r\n\r\n"
+
+                let sentBytes: Int = msearch.withCString { cstr in
+                    withUnsafePointer(to: &mcastAddr) { ptr in
+                        ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                            Darwin.sendto(
+                                sock,
+                                cstr,
+                                Int(strlen(cstr)),
+                                0,
+                                sockPtr,
+                                socklen_t(MemoryLayout<sockaddr_in>.size)
+                            )
+                        }
                     }
                 }
-            }
 
-            guard sentBytes > 0 else {
-                self?.logFromBackground("SSDP : envoi multicast impossible sur ce reseau.")
-                return nil
-            }
-
-            var buffer = [CChar](repeating: 0, count: 4096)
-            var senderAddr = sockaddr_in()
-            var senderLen = socklen_t(MemoryLayout<sockaddr_in>.size)
-
-            let received = withUnsafeMutablePointer(to: &senderAddr) { ptr in
-                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-                    Darwin.recvfrom(sock, &buffer, buffer.count - 1, 0, sockPtr, &senderLen)
+                guard sentBytes > 0 else {
+                    self?.logFromBackground("SSDP : envoi multicast bloque (build sans entitlement multicast).")
+                    return nil
                 }
-            }
 
-            guard received > 0 else {
-                self?.logFromBackground("SSDP : aucune reponse de Sony a7R III.")
-                return nil
-            }
+                var buffer = [CChar](repeating: 0, count: 4096)
+                var senderAddr = sockaddr_in()
+                var senderLen = socklen_t(MemoryLayout<sockaddr_in>.size)
 
-            let response = String(cString: buffer)
-            var locationUrl = ""
-            for rawLine in response.components(separatedBy: .newlines) {
-                let lower = rawLine.lowercased()
-                if lower.hasPrefix("location:") {
-                    locationUrl = rawLine
-                        .dropFirst("location:".count)
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                    break
+                let received = withUnsafeMutablePointer(to: &senderAddr) { ptr in
+                    ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                        Darwin.recvfrom(sock, &buffer, buffer.count - 1, 0, sockPtr, &senderLen)
+                    }
                 }
+
+                guard received > 0 else {
+                    self?.logFromBackground("SSDP : aucune reponse UDP sous 1.2 s.")
+                    return nil
+                }
+
+                let response = String(cString: buffer)
+                var locationUrl = ""
+                for rawLine in response.components(separatedBy: .newlines) {
+                    if rawLine.lowercased().hasPrefix("location:") {
+                        locationUrl = rawLine
+                            .dropFirst("location:".count)
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        break
+                    }
+                }
+
+                guard let descUrl = URL(string: locationUrl), let descHost = descUrl.host else {
+                    return nil
+                }
+
+                var result = SsdpDiscoveryResult(
+                    ipAddress: descHost,
+                    port: 8080,
+                    cameraServiceUrl: "http://\(descHost):8080/sony/camera",
+                    friendlyName: "Sony ILCE-7RM3"
+                )
+
+                var req = URLRequest(url: descUrl)
+                req.timeoutInterval = 1.2
+                if let (xmlData, _) = try? await URLSession.shared.data(for: req) {
+                    let parser = ScalarWebXmlParser()
+                    parser.parse(data: xmlData)
+                    if !parser.friendlyName.isEmpty {
+                        result.friendlyName = parser.friendlyName
+                    }
+                    if !parser.cameraActionListUrl.isEmpty,
+                       let svcUrl = URL(string: parser.cameraActionListUrl),
+                       let svcHost = svcUrl.host {
+                        let svcPort = svcUrl.port ?? 8080
+                        var svcPath = svcUrl.path
+                        if svcPath.hasSuffix("/") { svcPath.removeLast() }
+                        result.ipAddress = svcHost
+                        result.port = svcPort
+                        result.cameraServiceUrl = "http://\(svcHost):\(svcPort)\(svcPath)/camera"
+                    }
+                }
+
+                self?.logFromBackground("SSDP : camera trouvee -> \(result.cameraServiceUrl)")
+                return result
             }
 
-            guard let descUrl = URL(string: locationUrl), let descHost = descUrl.host else {
+            group.addTask {
+                try? await Task.sleep(nanoseconds: timeoutNs)
                 return nil
             }
 
-            var result = SsdpDiscoveryResult(
-                ipAddress: descHost,
-                port: 8080,
-                cameraServiceUrl: "http://\(descHost):8080/sony/camera",
-                friendlyName: "Sony ILCE-7RM3"
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+    }
+
+    private nonisolated func localWiFiIPv4() -> (ip: String, prefix: String)? {
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let firstAddr = ifaddr else { return nil }
+        defer { freeifaddrs(ifaddr) }
+
+        var ptr: UnsafeMutablePointer<ifaddrs>? = firstAddr
+        while let current = ptr {
+            defer { ptr = current.pointee.ifa_next }
+            let flags = Int32(current.pointee.ifa_flags)
+            guard (flags & IFF_UP) != 0,
+                  (flags & IFF_LOOPBACK) == 0,
+                  let addr = current.pointee.ifa_addr,
+                  addr.pointee.sa_family == UInt8(AF_INET) else {
+                continue
+            }
+            let ifName = String(cString: current.pointee.ifa_name)
+            guard ifName == "en0" else { continue }
+
+            var hostBuffer = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            let status = getnameinfo(
+                addr,
+                socklen_t(addr.pointee.sa_len),
+                &hostBuffer,
+                socklen_t(hostBuffer.count),
+                nil,
+                0,
+                NI_NUMERICHOST
             )
-
-            var req = URLRequest(url: descUrl)
-            req.timeoutInterval = 1.5
-            if let (xmlData, _) = try? await URLSession.shared.data(for: req) {
-                let parser = ScalarWebXmlParser()
-                parser.parse(data: xmlData)
-                if !parser.friendlyName.isEmpty {
-                    result.friendlyName = parser.friendlyName
-                }
-                if !parser.cameraActionListUrl.isEmpty,
-                   let svcUrl = URL(string: parser.cameraActionListUrl),
-                   let svcHost = svcUrl.host {
-                    let svcPort = svcUrl.port ?? 8080
-                    var svcPath = svcUrl.path
-                    if svcPath.hasSuffix("/") { svcPath.removeLast() }
-                    result.ipAddress = svcHost
-                    result.port = svcPort
-                    result.cameraServiceUrl = "http://\(svcHost):\(svcPort)\(svcPath)/camera"
+            if status == 0 {
+                let ip = String(cString: hostBuffer)
+                let parts = ip.split(separator: ".")
+                if parts.count == 4 {
+                    return (ip, "\(parts[0]).\(parts[1]).\(parts[2])")
                 }
             }
+        }
+        return nil
+    }
 
-            self?.logFromBackground("SSDP : camera trouvee -> \(result.cameraServiceUrl)")
-            return result
-        }.value
+    private nonisolated func probeSonyCamera(ip: String, port: Int, session: URLSession) async -> SsdpDiscoveryResult? {
+        guard let url = URL(string: "http://\(ip):\(port)/sony/camera") else { return nil }
+        let body: [String: Any] = [
+            "method": "getVersions",
+            "params": [],
+            "id": 1,
+            "version": "1.0"
+        ]
+        guard let bodyData = try? JSONSerialization.data(withJSONObject: body) else { return nil }
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.httpBody = bodyData
+        req.timeoutInterval = 0.45
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+
+        guard let (data, response) = try? await session.data(for: req),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode),
+              let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              json["result"] != nil else {
+            return nil
+        }
+
+        return SsdpDiscoveryResult(
+            ipAddress: ip,
+            port: port,
+            cameraServiceUrl: "http://\(ip):\(port)/sony/camera",
+            friendlyName: "Sony ILCE-7RM3"
+        )
+    }
+
+    private nonisolated func discoverViaHttpSubnetScan() async -> SsdpDiscoveryResult? {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 0.45
+        cfg.timeoutIntervalForResource = 0.65
+        let scanSession = URLSession(configuration: cfg)
+        defer { scanSession.finishTasksAndInvalidate() }
+
+        await MainActor.run {
+            self.state.statusText = "Scan HTTP : 192.168.122.1..."
+        }
+        for port in [8080, 10000] {
+            if let direct = await probeSonyCamera(ip: "192.168.122.1", port: port, session: scanSession) {
+                logFromBackground("Scan HTTP : Sony trouvee sur \(direct.ipAddress):\(direct.port)")
+                await MainActor.run {
+                    self.state.statusText = "Trouvee : \(direct.ipAddress):\(direct.port)"
+                }
+                return direct
+            }
+        }
+
+        guard let wifi = localWiFiIPv4() else {
+            logFromBackground("Scan HTTP : interface Wi-Fi en0 indisponible.")
+            return nil
+        }
+
+        await MainActor.run {
+            self.state.statusText = "Scan HTTP \(wifi.prefix).1-254..."
+        }
+        logFromBackground("Scan HTTP : iPhone \(wifi.ip) (en0) -> scan \(wifi.prefix).1-254 sur 8080/10000")
+
+        var targets: [(String, Int)] = []
+        targets.reserveCapacity(508)
+        for host in 1...254 {
+            let ip = "\(wifi.prefix).\(host)"
+            if ip == wifi.ip || ip == "192.168.122.1" { continue }
+            targets.append((ip, 8080))
+            targets.append((ip, 10000))
+        }
+
+        let batchSize = 40
+        var offset = 0
+        while offset < targets.count {
+            let end = min(offset + batchSize, targets.count)
+            let slice = targets[offset..<end]
+            offset = end
+
+            if let found = await withTaskGroup(of: SsdpDiscoveryResult?.self) { group -> SsdpDiscoveryResult? in
+                for (ip, port) in slice {
+                    group.addTask { [weak self] in
+                        await self?.probeSonyCamera(ip: ip, port: port, session: scanSession)
+                    }
+                }
+                for await result in group {
+                    if let hit = result {
+                        group.cancelAll()
+                        return hit
+                    }
+                }
+                return nil
+            } {
+                await MainActor.run {
+                    self.state.statusText = "Trouvee : \(found.ipAddress):\(found.port)"
+                }
+                logFromBackground("Scan HTTP : Sony trouvee -> \(found.cameraServiceUrl)")
+                return found
+            }
+        }
+
+        logFromBackground("Scan HTTP : aucune Sony trouvee sur \(wifi.prefix).1-254.")
+        return nil
     }
 
     // MARK: - Initialisation Session Sony HTTP JSON-RPC
@@ -712,8 +881,50 @@ final class SonyWifiController: ObservableObject {
             self.startEventPollingLoop(gen: gen)
         }
 
+        await refreshExposureCandidates()
         liveviewParser.start(urlString: finalStreamUrl)
         return true
+    }
+
+    private nonisolated func refreshExposureCandidates() async {
+        let fRes = await sendJsonRpc(method: "getAvailableFNumber", params: [], timeoutSec: 1.2)
+        if fRes.ok, let json = fRes.parsedJson(), let result = json["result"] as? [Any] {
+            let current = result.first as? String
+            let candidates = (result.count > 1 ? result[1] as? [String] : nil) ?? []
+            await MainActor.run {
+                if let current, !current.isEmpty { self.state.currentFNumber = current }
+                if !candidates.isEmpty { self.state.fNumberCandidates = candidates }
+                self.appendLog("Ouvertures objectif (\(candidates.count)): \(candidates.joined(separator: ", "))")
+            }
+        } else {
+            logFromBackground("getAvailableFNumber refuse (\(fRes.error)) — molette pas en mode A/M ou objectif manuel.")
+        }
+
+        let isoRes = await sendJsonRpc(method: "getAvailableIsoSpeedRate", params: [], timeoutSec: 1.2)
+        if isoRes.ok, let json = isoRes.parsedJson(), let result = json["result"] as? [Any] {
+            let current = result.first as? String
+            let candidates = (result.count > 1 ? result[1] as? [String] : nil) ?? []
+            await MainActor.run {
+                if let current, !current.isEmpty { self.state.currentIso = current }
+                if !candidates.isEmpty { self.state.isoCandidates = candidates }
+                self.appendLog("ISO disponibles (\(candidates.count)) charges.")
+            }
+        } else {
+            logFromBackground("getAvailableIsoSpeedRate refuse (\(isoRes.error)) — verifiez le mode exposition.")
+        }
+
+        let spdRes = await sendJsonRpc(method: "getAvailableShutterSpeed", params: [], timeoutSec: 1.2)
+        if spdRes.ok, let json = spdRes.parsedJson(), let result = json["result"] as? [Any] {
+            let current = result.first as? String
+            let candidates = (result.count > 1 ? result[1] as? [String] : nil) ?? []
+            await MainActor.run {
+                if let current, !current.isEmpty { self.state.currentShutterSpeed = current }
+                if !candidates.isEmpty { self.state.shutterSpeedCandidates = candidates }
+                self.appendLog("Vitesses disponibles (\(candidates.count)) chargees.")
+            }
+        } else {
+            logFromBackground("getAvailableShutterSpeed refuse (\(spdRes.error)) — molette pas en mode S/M.")
+        }
     }
 
     private func startEventPollingLoop(gen: UInt64) {
@@ -1112,35 +1323,81 @@ final class SonyWifiController: ObservableObject {
     }
 
     func setIsoSpeedRate(_ iso: String) {
+        let previous = state.currentIso
         state.currentIso = iso
         if sessionStorage.setSimIso(iso) {
             appendLog("SIM setIsoSpeedRate(\(iso))")
             return
         }
+        appendLog("Envoi ISO -> \(iso)...")
         enqueueJsonRpc(method: "setIsoSpeedRate", params: [.string(iso)]) { [weak self] res in
-            self?.logFromBackground(res.ok ? "ISO -> \(iso)" : "ISO erreur: \(res.error)")
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if res.ok {
+                    self.appendLog("ISO -> \(iso)")
+                } else {
+                    self.state.currentIso = previous
+                    self.appendLog("ISO erreur (\(iso)): \(res.error)")
+                }
+            }
         }
     }
 
     func setFNumber(_ fNumber: String) {
+        let previous = state.currentFNumber
         state.currentFNumber = fNumber
         if sessionStorage.isSimActive() {
             appendLog("SIM setFNumber(f/\(fNumber))")
             return
         }
+        appendLog("Envoi Ouverture -> f/\(fNumber)...")
         enqueueJsonRpc(method: "setFNumber", params: [.string(fNumber)]) { [weak self] res in
-            self?.logFromBackground(res.ok ? "Ouverture -> f/\(fNumber)" : "Ouverture erreur: \(res.error)")
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if res.ok {
+                    self.appendLog("Ouverture -> f/\(fNumber)")
+                } else {
+                    self.state.currentFNumber = previous
+                    self.appendLog("Ouverture erreur (f/\(fNumber)): \(res.error) — molette en A/M ?")
+                }
+            }
         }
     }
 
+    func stepFNumber(delta: Int) {
+        let candidates = state.fNumberCandidates
+        guard !candidates.isEmpty else {
+            appendLog("Ouverture : aucune valeur disponible.")
+            return
+        }
+        let currentIdx = candidates.firstIndex(of: state.currentFNumber) ?? 0
+        let targetIdx = max(0, min(candidates.count - 1, currentIdx + delta))
+        let target = candidates[targetIdx]
+        if target == state.currentFNumber {
+            appendLog("Ouverture deja en butee (f/\(target)).")
+            return
+        }
+        setFNumber(target)
+    }
+
     func setShutterSpeed(_ shutter: String) {
+        let previous = state.currentShutterSpeed
         state.currentShutterSpeed = shutter
         if sessionStorage.isSimActive() {
             appendLog("SIM setShutterSpeed(\(shutter))")
             return
         }
+        appendLog("Envoi Vitesse -> \(shutter)...")
         enqueueJsonRpc(method: "setShutterSpeed", params: [.string(shutter)]) { [weak self] res in
-            self?.logFromBackground(res.ok ? "Vitesse -> \(shutter)" : "Vitesse erreur: \(res.error)")
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if res.ok {
+                    self.appendLog("Vitesse -> \(shutter)")
+                } else {
+                    self.state.currentShutterSpeed = previous
+                    self.appendLog("Vitesse erreur (\(shutter)): \(res.error) — molette en S/M ?")
+                }
+            }
         }
     }
 
@@ -1203,7 +1460,10 @@ final class SonyWifiController: ObservableObject {
     ) {
         commandQueue.async { [weak self] in
             guard let self else { return }
-            guard self.isSessionAndCommandAllowed().active else { return }
+            guard self.isSessionAndCommandAllowed().active else {
+                completion(RpcResponse(error: "Aucune session active (connectez la camera ou activez la simulation)"))
+                return
+            }
 
             let endpoint = self.nextRpcEndpointAndId()
             guard let url = URL(string: "http://\(endpoint.host):\(endpoint.port)\(endpoint.path)") else {

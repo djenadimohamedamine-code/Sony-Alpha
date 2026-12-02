@@ -25,6 +25,16 @@ struct BroadcastControlsView: View {
             }
             .padding(2)
         }
+        .onChange(of: controller.state.cameraIp) { newIp in
+            if !newIp.isEmpty {
+                ipInput = newIp
+            }
+        }
+        .onChange(of: controller.state.cameraPort) { newPort in
+            if newPort > 0 {
+                portInput = String(newPort)
+            }
+        }
     }
 
     // MARK: - 1. Connexion Wi-Fi & SSDP
@@ -71,12 +81,27 @@ struct BroadcastControlsView: View {
                     let p = Int(portInput) ?? 8080
                     controller.connect(ipAddress: ipInput, port: p, autoSimFallback: autoSimFallback, runSsdpFirst: false)
                 }
+                .disabled(controller.state.connectionState == .connecting)
                 .buttonStyle(StudioActionButtonStyle(tint: BroadcastTheme.accentCyan))
 
-                Button("Scan SSDP") {
-                    let p = Int(portInput) ?? 8080
-                    controller.connect(ipAddress: ipInput, port: p, autoSimFallback: autoSimFallback, runSsdpFirst: true)
+                Button {
+                    let p = Int(portInput) ?? controller.state.cameraPort
+                    let ip = ipInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        ? controller.state.cameraIp
+                        : ipInput
+                    controller.connect(ipAddress: ip, port: p, autoSimFallback: false, runSsdpFirst: true)
+                } label: {
+                    HStack(spacing: 6) {
+                        if controller.state.connectionState == .connecting {
+                            ProgressView()
+                                .progressViewStyle(.circular)
+                                .tint(.white)
+                                .scaleEffect(0.75)
+                        }
+                        Text(controller.state.connectionState == .connecting ? "Scan..." : "Scan SSDP")
+                    }
                 }
+                .disabled(controller.state.connectionState == .connecting)
                 .buttonStyle(StudioActionButtonStyle(tint: BroadcastTheme.bgControl))
 
                 Button("Off") {
@@ -84,6 +109,11 @@ struct BroadcastControlsView: View {
                 }
                 .buttonStyle(StudioActionButtonStyle(tint: Color(red: 0.45, green: 0.18, blue: 0.18)))
             }
+
+            Text(controller.state.statusText)
+                .font(.caption2.monospaced())
+                .foregroundColor(BroadcastTheme.badgeColor(for: controller.state.connectionState))
+                .frame(maxWidth: .infinity, alignment: .leading)
 
             HStack {
                 Toggle("Auto Simulation", isOn: $autoSimFallback)
@@ -225,6 +255,7 @@ struct BroadcastControlsView: View {
                 } label: {
                     ExposurePill(label: "ISO", value: controller.state.currentIso)
                 }
+                .buttonStyle(.plain)
 
                 Menu {
                     ForEach(controller.state.fNumberCandidates, id: \.self) { fNum in
@@ -233,6 +264,7 @@ struct BroadcastControlsView: View {
                 } label: {
                     ExposurePill(label: "OUV.", value: "f/\(controller.state.currentFNumber)")
                 }
+                .buttonStyle(.plain)
 
                 Menu {
                     ForEach(controller.state.shutterSpeedCandidates, id: \.self) { spd in
@@ -241,6 +273,24 @@ struct BroadcastControlsView: View {
                 } label: {
                     ExposurePill(label: "VIT.", value: controller.state.currentShutterSpeed)
                 }
+                .buttonStyle(.plain)
+            }
+
+            HStack(spacing: 8) {
+                Button("f/ -") {
+                    controller.stepFNumber(delta: -1)
+                }
+                .buttonStyle(StudioActionButtonStyle(tint: BroadcastTheme.bgControl))
+
+                Text("OUV. f/\(controller.state.currentFNumber)")
+                    .font(.caption.bold().monospaced())
+                    .foregroundColor(.white)
+                    .frame(maxWidth: .infinity)
+
+                Button("f/ +") {
+                    controller.stepFNumber(delta: 1)
+                }
+                .buttonStyle(StudioActionButtonStyle(tint: BroadcastTheme.bgControl))
             }
 
             Button {
@@ -264,7 +314,9 @@ struct BroadcastControlsView: View {
                 .background(controller.state.isRecording ? BroadcastTheme.tallyRed : Color(red: 0.62, green: 0.12, blue: 0.12))
                 .foregroundColor(.white)
                 .cornerRadius(8)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
         }
     }
 
@@ -365,6 +417,7 @@ private struct HoldZoomButton: View {
                 RoundedRectangle(cornerRadius: 7)
                     .stroke(BroadcastTheme.border, lineWidth: 1)
             )
+            .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { _ in
@@ -410,6 +463,7 @@ private struct ExposurePill: View {
             RoundedRectangle(cornerRadius: 6)
                 .stroke(BroadcastTheme.border, lineWidth: 1)
         )
+        .contentShape(Rectangle())
     }
 }
 
@@ -424,6 +478,7 @@ private struct StudioActionButtonStyle: ButtonStyle {
             .background(tint.opacity(configuration.isPressed ? 0.72 : 1.0))
             .foregroundColor(.white)
             .cornerRadius(6)
+            .contentShape(Rectangle())
     }
 }
 
@@ -436,5 +491,6 @@ private struct StudioSmallButtonStyle: ButtonStyle {
             .background(BroadcastTheme.bgControl.opacity(configuration.isPressed ? 0.65 : 1.0))
             .foregroundColor(.white)
             .cornerRadius(5)
+            .contentShape(Rectangle())
     }
 }
