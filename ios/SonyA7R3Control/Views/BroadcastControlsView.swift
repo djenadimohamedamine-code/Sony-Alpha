@@ -137,19 +137,105 @@ struct BroadcastControlsView: View {
         }
     }
 
-    // MARK: - 2. Zoom Camera (Clear Image Zoom)
+    // MARK: - 2. Zoom Camera (Bluetooth BLE Sony RMT-P1BT)
 
     private var zoomSection: some View {
-        StudioSectionCard(title: "ZOOM CAMERA (CLEAN HDMI 1080P)") {
+        StudioSectionCard(title: "ZOOM CAMERA BLE (SONY RMT-P1BT)") {
+            // Statut & Connexion Bluetooth BLE
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(BroadcastTheme.badgeColor(for: controller.state.bleState))
+                    .frame(width: 9, height: 9)
+
+                Text(controller.state.bleStatusText)
+                    .font(.caption2.monospaced())
+                    .foregroundColor(BroadcastTheme.badgeColor(for: controller.state.bleState))
+                    .lineLimit(1)
+
+                Spacer()
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    controller.startBleScan()
+                } label: {
+                    HStack(spacing: 6) {
+                        if controller.state.bleState == .scanning || controller.state.bleState == .connecting {
+                            ProgressView()
+                                .progressViewStyle(.circular)
+                                .tint(.white)
+                                .scaleEffect(0.75)
+                        }
+                        Text(controller.state.bleState == .scanning ? "Scan BLE..." : "Scanner BLE")
+                    }
+                }
+                .disabled(controller.state.bleState == .scanning || controller.state.bleState == .connecting)
+                .buttonStyle(StudioActionButtonStyle(tint: BroadcastTheme.accentCyan))
+
+                Button("Off BLE") {
+                    controller.disconnectBle()
+                }
+                .buttonStyle(StudioActionButtonStyle(tint: Color(red: 0.45, green: 0.18, blue: 0.18)))
+            }
+
+            if controller.state.bleState != .connected && !controller.state.bleDiscoveredDevices.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Boitiers BLE detectes :")
+                        .font(.caption2.monospaced())
+                        .foregroundColor(.gray)
+                    ForEach(controller.state.bleDiscoveredDevices) { dev in
+                        Button {
+                            controller.connectBleDevice(id: dev.id)
+                        } label: {
+                            HStack {
+                                Text(dev.name)
+                                Spacer()
+                                Text("\(dev.rssi) dBm")
+                                    .foregroundColor(.gray)
+                            }
+                            .font(.caption2.monospaced())
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 6)
+                            .background(BroadcastTheme.bgControl)
+                            .cornerRadius(5)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            // Curseur de vitesse BLE 0x10 (lent) -> 0x7F (rapide)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("Vitesse Zoom BLE")
+                        .font(.caption)
+                    Spacer()
+                    let clampedSpeed = Int(max(0x10, min(0x7F, controller.state.bleZoomSpeed)))
+                    let speedPct = Int(((Double(clampedSpeed - 0x10) / Double(0x7F - 0x10)) * 100.0).rounded())
+                    Text(String(format: "0x%02X (%d%%)", controller.state.bleZoomSpeed, speedPct))
+                        .font(.caption.monospaced())
+                        .foregroundColor(BroadcastTheme.accentCyan)
+                }
+                Slider(
+                    value: Binding(
+                        get: { Double(controller.state.bleZoomSpeed) },
+                        set: { controller.setBleZoomSpeed(UInt8($0.rounded())) }
+                    ),
+                    in: 16...127,
+                    step: 1
+                )
+                .tint(BroadcastTheme.accentCyan)
+            }
+
             HStack(spacing: 10) {
                 HoldZoomButton(
-                    title: "ZOOM OUT (-)",
+                    title: "PULL-OUT (-)",
                     onStart: { controller.actZoom(direction: .out, movement: .start) },
                     onStop: { controller.actZoom(direction: .out, movement: .stop) }
                 )
 
                 HoldZoomButton(
-                    title: "ZOOM IN (+)",
+                    title: "PUSH-IN (+)",
                     onStart: { controller.actZoom(direction: .in, movement: .start) },
                     onStop: { controller.actZoom(direction: .in, movement: .stop) }
                 )
@@ -169,7 +255,7 @@ struct BroadcastControlsView: View {
 
             Divider().background(BroadcastTheme.border)
 
-            Text("Automate de Zoom Fluide")
+            Text("Sequenceur Zoom Fluide (BLE)")
                 .font(.caption.bold())
                 .foregroundColor(BroadcastTheme.accentCyan)
 
@@ -239,7 +325,8 @@ struct BroadcastControlsView: View {
             useTargetPercent: useTargetPercent,
             targetPercent: targetZoomPercent,
             pulseOnMs: pulseOnMs,
-            pulseOffMs: pulseOffMs
+            pulseOffMs: pulseOffMs,
+            bleSpeed: controller.state.bleZoomSpeed
         )
     }
 

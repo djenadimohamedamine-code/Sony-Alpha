@@ -27,4 +27,13 @@ enum BroadcastTheme {
         case .disconnected: return Color(red: 0.85, green: 0.25, blue: 0.25)
         }
     }
+
+    static func badgeColor(for bleState: BleConnectionState) -> Color {
+        switch bleState {
+        case .connected:    return Color(red: 0.14, green: 0.82, blue: 0.42)
+        case .scanning, .connecting: return accentCyan
+        case .disconnected: return Color.gray
+        case .unavailable:  return tallyRed
+        }
+    }
 }

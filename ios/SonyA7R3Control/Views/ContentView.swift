@@ -48,6 +48,10 @@ struct ContentView: View {
                     .font(.caption.bold().monospaced())
                     .foregroundColor(BroadcastTheme.badgeColor(for: controller.state.connectionState))
 
+                Text("[\(controller.state.bleState.badgeTitle)]")
+                    .font(.caption.bold().monospaced())
+                    .foregroundColor(BroadcastTheme.badgeColor(for: controller.state.bleState))
+
                 Text(String(format: "%.1f ms", controller.state.latencyMs))
                     .font(.caption.monospaced())
                     .foregroundColor(.white.opacity(0.85))

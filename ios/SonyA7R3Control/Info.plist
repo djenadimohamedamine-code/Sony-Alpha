@@ -42,6 +42,12 @@
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
 
+	<!-- Autorisations Bluetooth BLE (telecommande Sony RMT-P1BT / Clear Image Zoom) -->
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Sony a7R III Control utilise le Bluetooth BLE (protocole Sony RMT-P1BT) pour scanner et piloter le zoom fluide de votre camera Sony Alpha 7R III.</string>
+	<key>NSBluetoothPeripheralUsageDescription</key>
+	<string>Sony a7R III Control utilise le Bluetooth BLE pour envoyer les commandes de zoom a votre camera Sony.</string>
+
 	<!-- Autorisations reseau local Wi-Fi pour decouverte SSDP et controle Sony a7R III -->
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Sony a7R III Control utilise le reseau local Wi-Fi pour decouvrir (SSDP) et piloter votre camera Sony Alpha 7R III ainsi que recevoir le flux Live View.</string>

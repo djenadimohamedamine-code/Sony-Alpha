@@ -16,6 +16,30 @@ enum ConnectionState: Equatable, Sendable {
     }
 }
 
+enum BleConnectionState: Equatable, Sendable {
+    case disconnected
+    case scanning
+    case connecting
+    case connected
+    case unavailable
+
+    var badgeTitle: String {
+        switch self {
+        case .disconnected: return "BLE OFF"
+        case .scanning:     return "BLE SCAN..."
+        case .connecting:   return "BLE CONNEXION"
+        case .connected:    return "BLE OK"
+        case .unavailable:  return "BLE INDISPO"
+        }
+    }
+}
+
+struct BleDiscoveredDevice: Identifiable, Equatable, Sendable {
+    let id: UUID
+    let name: String
+    let rssi: Int
+}
+
 enum ZoomDirection: String, Sendable {
     case `in` = "in"
     case out = "out"
@@ -49,6 +73,7 @@ struct TimedZoomRequest: Sendable {
     var targetPercent: Double = 100.0
     var pulseOnMs: Int = 90
     var pulseOffMs: Int = 140
+    var bleSpeed: UInt8 = 0x30 // 0x10 (lent) a 0x7F (rapide)
 }
 
 struct SsdpDiscoveryResult: Sendable {
@@ -73,6 +98,13 @@ struct CameraState {
     var cameraEndpointUrl: String = ""
     var liveviewUrl: String = ""
     var cameraModel: String = "Sony ILCE-7RM3 (a7R III)"
+
+    // Etat Bluetooth BLE (protocole Sony RMT-P1BT pour Clear Image Zoom)
+    var bleState: BleConnectionState = .disconnected
+    var bleStatusText: String = "BLE deconnecte"
+    var bleDeviceName: String = ""
+    var bleDiscoveredDevices: [BleDiscoveredDevice] = []
+    var bleZoomSpeed: UInt8 = 0x30 // 0x10 (lent) .. 0x7F (rapide)
 
     var latencyMs: Double = 0.0
     var batteryPercent: Int = -1

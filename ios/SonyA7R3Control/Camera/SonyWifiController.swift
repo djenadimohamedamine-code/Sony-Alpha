@@ -49,6 +49,7 @@ private final class SessionStorage: @unchecked Sendable {
     private var simTouchAFSet = false
     private var simTouchAFX = 50.0
     private var simTouchAFY = 50.0
+    private var bleZoomSpeed: UInt8 = 0x30
 
     private var activeHost = "192.168.122.1"
     private var activePort = 8080
@@ -161,7 +162,9 @@ private final class SessionStorage: @unchecked Sendable {
             return (false, 0, "800", false, false, 50, 50)
         }
         if simZoomMoving && simZoomDirection != 0 {
-            simZoomPercent = max(0.0, min(100.0, simZoomPercent + Double(simZoomDirection) * dt * 31.25))
+            let speedNorm = Double(max(0x10, min(0x7F, bleZoomSpeed)) - 0x10) / Double(0x7F - 0x10)
+            let ratePerSec = 14.0 + speedNorm * 48.0
+            simZoomPercent = max(0.0, min(100.0, simZoomPercent + Double(simZoomDirection) * dt * ratePerSec))
         }
         return (true, simZoomPercent, simIso, simIsRecording, simTouchAFSet, simTouchAFX, simTouchAFY)
     }
@@ -227,6 +230,19 @@ private final class SessionStorage: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return simActive
+    }
+
+    func setBleZoomSpeed(_ speed: UInt8) -> UInt8 {
+        lock.lock()
+        defer { lock.unlock() }
+        bleZoomSpeed = max(0x10, min(0x7F, speed))
+        return bleZoomSpeed
+    }
+
+    func getBleZoomSpeed() -> UInt8 {
+        lock.lock()
+        defer { lock.unlock() }
+        return bleZoomSpeed
     }
 }
 
@@ -368,6 +384,7 @@ final class SonyWifiController: ObservableObject {
     @Published var guides = BroadcastGuidesConfig()
 
     private nonisolated let liveviewParser = LiveviewBinaryParser()
+    private nonisolated let bleController = SonyBleController()
     private nonisolated let commandQueue = DispatchQueue(label: "com.mimo.sonya7r3.rpc.commands")
     private nonisolated let sessionStorage = SessionStorage()
     private nonisolated let sequencerStorage = SequencerStorage()
@@ -379,7 +396,44 @@ final class SonyWifiController: ObservableObject {
 
     init() {
         setupLiveviewCallbacks()
-        appendLog("Controleur iOS Sony ILCE-7RM3 initialise.")
+        setupBleCallbacks()
+        appendLog("Controleur iOS Sony ILCE-7RM3 initialise (Wi-Fi + BLE RMT-P1BT).")
+    }
+
+    private nonisolated func setupBleCallbacks() {
+        bleController.onStateChanged = { [weak self] bleState, statusText, deviceName, devices in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.state.bleState = bleState
+                self.state.bleStatusText = statusText
+                self.state.bleDeviceName = deviceName
+                self.state.bleDiscoveredDevices = devices
+            }
+        }
+
+        bleController.onLog = { [weak self] msg in
+            self?.logFromBackground(msg)
+        }
+    }
+
+    func startBleScan() {
+        bleController.startScan()
+    }
+
+    func connectBleDevice(id: UUID) {
+        bleController.connectToDevice(id: id)
+    }
+
+    func disconnectBle() {
+        if state.timedZoomRunning {
+            stopTimedZoom()
+        }
+        bleController.disconnect()
+    }
+
+    func setBleZoomSpeed(_ speed: UInt8) {
+        let clamped = sessionStorage.setBleZoomSpeed(speed)
+        state.bleZoomSpeed = clamped
     }
 
     private nonisolated func setupLiveviewCallbacks() {
@@ -1140,49 +1194,82 @@ final class SonyWifiController: ObservableObject {
         return timer
     }
 
-    // MARK: - Commandes Camera (actZoom, Sequenceur, Touch AF, Exposition, REC)
+    // MARK: - Commandes Zoom BLE (Sony RMT-P1BT) & Sequenceur
+
+    private nonisolated func canControlZoom() -> (allowed: Bool, bleConnected: Bool, isSim: Bool) {
+        let bleOk = bleController.isConnected
+        let simOk = sessionStorage.isSimActive()
+        return (bleOk || simOk, bleOk, simOk)
+    }
 
     func actZoom(direction: ZoomDirection, movement: ZoomMovement) {
-        let status = isSessionAndCommandAllowed()
-        guard status.active else { return }
-
-        sequencerStorage.setLastDirection(direction)
-
-        if status.isSim {
-            let zNow = sessionStorage.applySimZoom(direction: direction, movement: movement)
-            state.zoomPercent = zNow
-            appendLog("SIM actZoom([\"\(direction.rawValue)\", \"\(movement.rawValue)\"])")
+        let status = canControlZoom()
+        guard status.allowed else {
+            appendLog("Zoom BLE requis : appuyez sur Scanner BLE ou activez la Simulation.")
             return
         }
 
-        enqueueJsonRpc(
-            method: "actZoom",
-            params: [.string(direction.rawValue), .string(movement.rawValue)]
-        ) { [weak self] res in
-            if res.ok {
-                self?.logFromBackground("actZoom([\"\(direction.rawValue)\", \"\(movement.rawValue)\"]) OK (\(Int(res.latencyMs)) ms)")
-            } else {
-                self?.logFromBackground("actZoom erreur: \(res.error)")
+        sequencerStorage.setLastDirection(direction)
+        let speed = sessionStorage.getBleZoomSpeed()
+
+        if status.bleConnected {
+            switch movement {
+            case .start:
+                _ = bleController.sendZoomStart(direction: direction, speed: speed)
+            case .stop:
+                _ = bleController.sendZoomStop(direction: direction)
+            case .oneShot:
+                if bleController.sendZoomStart(direction: direction, speed: speed) {
+                    DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + .milliseconds(150)) { [weak self] in
+                        _ = self?.bleController.sendZoomStop(direction: direction)
+                    }
+                }
             }
+            return
+        }
+
+        // Simulation : simule le comportement visuel Clear Image Zoom + log trame RMT-P1BT
+        let zNow = sessionStorage.applySimZoom(direction: direction, movement: movement)
+        state.zoomPercent = zNow
+        let speedHex = String(format: "%02X", speed)
+        switch movement {
+        case .start:
+            let opcode = (direction == .in) ? "45" : "47"
+            appendLog("SIM BLE TX [02 \(opcode) \(speedHex)]")
+        case .stop:
+            let opcode = (direction == .in) ? "44" : "46"
+            appendLog("SIM BLE TX [02 \(opcode) 00]")
+        case .oneShot:
+            let startOp = (direction == .in) ? "45" : "47"
+            let stopOp = (direction == .in) ? "44" : "46"
+            appendLog("SIM BLE 1-Shot [02 \(startOp) \(speedHex)] -> [02 \(stopOp) 00]")
         }
     }
 
     func startTimedZoom(_ request: TimedZoomRequest) {
-        guard isSessionAndCommandAllowed().active else { return }
+        guard canControlZoom().allowed else {
+            appendLog("Sequenceur BLE : connectez la camera en Bluetooth BLE ou activez la Simulation.")
+            return
+        }
 
         stopTimedZoom()
 
+        var adjustedReq = request
+        adjustedReq.bleSpeed = sessionStorage.setBleZoomSpeed(request.bleSpeed)
+        state.bleZoomSpeed = adjustedReq.bleSpeed
+
         let semaphore = DispatchSemaphore(value: 0)
-        let seqId = sequencerStorage.beginSequence(direction: request.direction, semaphore: semaphore)
+        let seqId = sequencerStorage.beginSequence(direction: adjustedReq.direction, semaphore: semaphore)
 
         state.timedZoomRunning = true
         state.timedZoomProgress = 0.0
         state.timedZoomLabel =
-            (request.direction == .in ? "Auto Push-In " : "Auto Pull-Out ") +
-            (request.mode == .pulseTrain ? "(Impulsions)" : "(Continu)")
+            (adjustedReq.direction == .in ? "BLE Push-In " : "BLE Pull-Out ") +
+            String(format: "[0x%02X] ", adjustedReq.bleSpeed) +
+            (adjustedReq.mode == .pulseTrain ? "(Impulsions)" : "(Continu)")
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            self?.runTimedZoomWorker(request: request, sequenceId: seqId, semaphore: semaphore)
+            self?.runTimedZoomWorker(request: adjustedReq, sequenceId: seqId, semaphore: semaphore)
         }
     }
 
@@ -1194,7 +1281,7 @@ final class SonyWifiController: ObservableObject {
         state.timedZoomProgress = 0.0
         state.timedZoomLabel = ""
 
-        if stopInfo.shouldSendStop && isSessionAndCommandAllowed().active {
+        if stopInfo.shouldSendStop && canControlZoom().allowed {
             actZoom(direction: stopInfo.dirToStop, movement: .stop)
         }
     }
@@ -1208,27 +1295,44 @@ final class SonyWifiController: ObservableObject {
         let startTime = CFAbsoluteTimeGetCurrent()
 
         func shouldAbort() -> Bool {
-            !isSessionAndCommandAllowed().active || sequencerStorage.isSequenceCancelled(sequenceId: sequenceId)
+            !canControlZoom().allowed || sequencerStorage.isSequenceCancelled(sequenceId: sequenceId)
         }
 
-        func stopMotorIfActive() {
-            let wasMotorActive = sequencerStorage.takeMotorActive()
-            if wasMotorActive && isSessionAndCommandAllowed().active {
+        func sendZoom(movement: ZoomMovement) {
+            let status = canControlZoom()
+            guard status.allowed else { return }
+
+            if status.bleConnected {
+                switch movement {
+                case .start:
+                    _ = bleController.sendZoomStart(direction: request.direction, speed: request.bleSpeed)
+                case .stop:
+                    _ = bleController.sendZoomStop(direction: request.direction)
+                case .oneShot:
+                    break
+                }
+            } else if status.isSim {
+                let zNow = sessionStorage.applySimZoom(direction: request.direction, movement: movement)
                 Task { @MainActor [weak self] in
-                    self?.actZoom(direction: request.direction, movement: .stop)
+                    self?.state.zoomPercent = zNow
                 }
             }
         }
 
+        func stopMotorIfActive() {
+            let wasMotorActive = sequencerStorage.takeMotorActive()
+            if wasMotorActive && canControlZoom().allowed {
+                sendZoom(movement: .stop)
+            }
+        }
+
         let dirTxt = request.direction == .in ? "Push-In" : "Pull-Out"
-        logFromBackground("Sequenceur Zoom demarre : \(dirTxt) \(String(format: "%.1fs", totalSec))")
+        logFromBackground(String(format: "Sequenceur BLE demarre : %@ %.1fs (vitesse 0x%02X)", dirTxt, totalSec, request.bleSpeed))
 
         if request.mode == .continuousSweep {
             if !shouldAbort() {
                 sequencerStorage.markMotorStarted(direction: request.direction)
-                Task { @MainActor [weak self] in
-                    self?.actZoom(direction: request.direction, movement: .start)
-                }
+                sendZoom(movement: .start)
             }
 
             while !shouldAbort() {
@@ -1238,13 +1342,15 @@ final class SonyWifiController: ObservableObject {
                 }
                 if progress >= 1.0 { break }
 
-                let z = sessionStorage.currentZoom()
-                if request.useTargetPercent {
-                    if request.direction == .in && z >= request.targetPercent { break }
-                    if request.direction == .out && z <= request.targetPercent { break }
-                } else {
-                    if request.direction == .in && z >= 99.8 { break }
-                    if request.direction == .out && z <= 0.2 { break }
+                if sessionStorage.isSimActive() && !bleController.isConnected {
+                    let z = sessionStorage.currentZoom()
+                    if request.useTargetPercent {
+                        if request.direction == .in && z >= request.targetPercent { break }
+                        if request.direction == .out && z <= request.targetPercent { break }
+                    } else {
+                        if request.direction == .in && z >= 99.8 { break }
+                        if request.direction == .out && z <= 0.2 { break }
+                    }
                 }
 
                 _ = semaphore.wait(timeout: .now() + .milliseconds(25))
@@ -1259,9 +1365,7 @@ final class SonyWifiController: ObservableObject {
                 if progress >= 1.0 { break }
 
                 sequencerStorage.markMotorStarted(direction: request.direction)
-                Task { @MainActor [weak self] in
-                    self?.actZoom(direction: request.direction, movement: .start)
-                }
+                sendZoom(movement: .start)
 
                 _ = semaphore.wait(timeout: .now() + .milliseconds(onMs))
                 stopMotorIfActive()
@@ -1273,9 +1377,11 @@ final class SonyWifiController: ObservableObject {
                     self?.state.timedZoomProgress = nowProgress
                 }
 
-                let z = sessionStorage.currentZoom()
-                if request.direction == .in && z >= 99.8 { break }
-                if request.direction == .out && z <= 0.2 { break }
+                if sessionStorage.isSimActive() && !bleController.isConnected {
+                    let z = sessionStorage.currentZoom()
+                    if request.direction == .in && z >= 99.8 { break }
+                    if request.direction == .out && z <= 0.2 { break }
+                }
 
                 _ = semaphore.wait(timeout: .now() + .milliseconds(offMs))
             }
@@ -1287,7 +1393,7 @@ final class SonyWifiController: ObservableObject {
                 self?.state.timedZoomRunning = false
                 self?.state.timedZoomProgress = 0.0
                 self?.state.timedZoomLabel = ""
-                self?.appendLog("Sequenceur Zoom termine.")
+                self?.appendLog("Sequenceur Zoom BLE termine.")
             }
         }
     }
