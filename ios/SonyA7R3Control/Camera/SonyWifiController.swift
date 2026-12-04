@@ -383,6 +383,9 @@ final class SonyWifiController: ObservableObject {
     @Published private(set) var liveviewImage: UIImage?
     @Published var guides = BroadcastGuidesConfig()
 
+    // Hook leger utilise par NDI Send pour diffuser le flux Live View vers vMix
+    nonisolated(unsafe) var onLiveviewCGImage: (@Sendable (CGImage) -> Void)?
+
     private nonisolated let liveviewParser = LiveviewBinaryParser()
     private nonisolated let bleController = SonyBleController()
     private nonisolated let commandQueue = DispatchQueue(label: "com.mimo.sonya7r3.rpc.commands")
@@ -438,6 +441,7 @@ final class SonyWifiController: ObservableObject {
 
     private nonisolated func setupLiveviewCallbacks() {
         liveviewParser.onFrameDecoded = { [weak self] cgImage, metrics in
+            self?.onLiveviewCGImage?(cgImage)
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.liveviewImage = UIImage(cgImage: cgImage)
@@ -1132,6 +1136,7 @@ final class SonyWifiController: ObservableObject {
 
         let storage = sessionStorage
         let timer = Self.makeSimulationTimer(storage: storage) { [weak self] cgImg, zPct, lat, fps, count in
+            self?.onLiveviewCGImage?(cgImg)
             Task { @MainActor [weak self] in
                 guard let self, self.state.connectionState == .simulated else { return }
                 self.liveviewImage = UIImage(cgImage: cgImg)

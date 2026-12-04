@@ -7,15 +7,28 @@ on:
 
 jobs:
   build_ios:
-    name: Build iOS IPA (SwiftUI)
+    name: Build iOS IPA (SwiftUI + NDI)
     runs-on: macos-latest
 
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Install XcodeGen
-        run: command -v xcodegen >/dev/null || brew install xcodegen
+      - name: Install XcodeGen & p7zip
+        run: |
+          command -v xcodegen >/dev/null || brew install xcodegen
+          command -v 7z >/dev/null || brew install p7zip
+
+      - name: Fetch NDI iOS SDK
+        run: |
+          mkdir -p ios/NDISDK/lib ios/NDISDK/include
+          cd ios
+          curl -fL "https://github.com/djenadimohamedamine-code/MIMO_IOS/releases/download/v1.0.1-stable/libndi_ios.zip" -o libndi_ios.zip
+          curl -fL "https://github.com/djenadimohamedamine-code/MIMO_IOS/releases/download/v1.0.1-stable/include.7z" -o include.7z
+          unzip -o libndi_ios.zip -d temp_lib
+          find temp_lib -name "*.a" -exec cp {} NDISDK/lib/libndi_ios.a \;
+          7z x include.7z -oNDISDK/include/ -y
+          rm -rf libndi_ios.zip include.7z temp_lib
 
       - name: Generate Xcode Project
         run: |
@@ -31,7 +44,7 @@ jobs:
             -sdk iphoneos \
             -configuration Release \
             -derivedDataPath build \
-            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO
 

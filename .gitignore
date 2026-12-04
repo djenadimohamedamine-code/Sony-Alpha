@@ -24,4 +24,8 @@ imgui.ini
 Thumbs.db
 __pycache__/
 *.pyc
+ios/NDISDK/
+ios/build/
+ios/*.xcodeproj/
+
 

@@ -48,11 +48,12 @@
 	<key>NSBluetoothPeripheralUsageDescription</key>
 	<string>Sony a7R III Control utilise le Bluetooth BLE pour envoyer les commandes de zoom a votre camera Sony.</string>
 
-	<!-- Autorisations reseau local Wi-Fi pour decouverte SSDP et controle Sony a7R III -->
+	<!-- Autorisations reseau local Wi-Fi pour decouverte NDI (vMix) & Sony a7R III -->
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Sony a7R III Control utilise le reseau local Wi-Fi pour decouvrir (SSDP) et piloter votre camera Sony Alpha 7R III ainsi que recevoir le flux Live View.</string>
+	<string>Sony a7R III Control utilise le reseau local Wi-Fi pour decouvrir les sources NDI (vMix), publier son flux NDI et piloter votre camera Sony Alpha 7R III.</string>
 	<key>NSBonjourServices</key>
 	<array>
+		<string>_ndi._tcp</string>
 		<string>_ssdp._udp</string>
 		<string>_http._tcp</string>
 	</array>
@@ -63,5 +64,11 @@
 		<key>NSAllowsArbitraryLoads</key>
 		<true/>
 	</dict>
+
+	<!-- Autorisations Pellicule Photos pour l'enregistrement NDI MP4 (AVAssetWriter) -->
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Sony a7R III Control sauvegarde les enregistrements video NDI (MP4) dans votre Pellicule Photos.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Sony a7R III Control enregistre les captures video NDI MP4 directement dans votre Pellicule Photos.</string>
 </dict>
 </plist>

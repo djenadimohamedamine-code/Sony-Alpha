@@ -14,6 +14,10 @@ settings:
     CURRENT_PROJECT_VERSION: "1"
     PRODUCT_BUNDLE_IDENTIFIER: com.mimo.sonya7r3control
     DEVELOPMENT_LANGUAGE: fr
+    ENABLE_BITCODE: NO
+    SWIFT_TREAT_WARNINGS_AS_ERRORS: NO
+    GCC_TREAT_WARNINGS_AS_ERRORS: NO
+    CLANG_WARN_NULLABILITY_COMPLETENESS: NO
 
 targets:
   SonyA7R3Control:
@@ -24,6 +28,14 @@ targets:
       - path: SonyA7R3Control
         excludes:
           - Info.plist
+    dependencies:
+      - sdk: VideoToolbox.framework
+      - sdk: AudioToolbox.framework
+      - sdk: CoreMedia.framework
+      - sdk: CoreVideo.framework
+      - sdk: Accelerate.framework
+      - sdk: Photos.framework
+      - sdk: AVFoundation.framework
     settings:
       base:
         INFOPLIST_FILE: SonyA7R3Control/Info.plist
@@ -31,6 +43,22 @@ targets:
         PRODUCT_NAME: SonyA7R3Control
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        SWIFT_OBJC_BRIDGING_HEADER: SonyA7R3Control/SonyA7R3Control-Bridging-Header.h
+        HEADER_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(PROJECT_DIR)/NDISDK/include"
+        LIBRARY_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(PROJECT_DIR)/NDISDK/lib"
+        GCC_PREPROCESSOR_DEFINITIONS:
+          - "$(inherited)"
+          - "PROCESSINGNDILIB_STATIC=1"
+        OTHER_LDFLAGS:
+          - "$(inherited)"
+          - "-all_load"
+          - "-ObjC"
+          - "-lndi_ios"
+          - "-lc++"
         CODE_SIGNING_ALLOWED: NO
         CODE_SIGNING_REQUIRED: NO
         CODE_SIGN_IDENTITY: ""

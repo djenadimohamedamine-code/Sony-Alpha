@@ -2,10 +2,14 @@ import SwiftUI
 
 struct BroadcastControlsView: View {
     @ObservedObject var controller: SonyWifiController
+    @ObservedObject var ndiController: NDIController
+    @Binding var monitorSource: MonitorViewSource
 
     @State private var ipInput: String = "192.168.122.1"
     @State private var portInput: String = "8080"
     @State private var autoSimFallback: Bool = true
+    @State private var ndiSendNameInput: String = "SonyA7R3_Control"
+    @State private var selectedNdiQuality: NdiQualityPreset = .highest
 
     @State private var zoomDurationSec: Double = 5.0
     @State private var zoomMode: TimedZoomMode = .continuousSweep
@@ -18,6 +22,7 @@ struct BroadcastControlsView: View {
         ScrollView {
             VStack(spacing: 12) {
                 wifiSection
+                ndiSection
                 zoomSection
                 exposureAndRecSection
                 guidesSection
@@ -430,6 +435,186 @@ struct BroadcastControlsView: View {
                     controller.cancelTouchAFPosition()
                 }
                 .buttonStyle(StudioSmallButtonStyle())
+            }
+        }
+    }
+
+    // MARK: - 1b. NDI Studio (vMix Send / Receive + MP4 REC)
+
+    private var ndiSection: some View {
+        StudioSectionCard(title: "NDI STUDIO (vMix SEND / RECEIVE + MP4)") {
+            HStack {
+                Text("NDI Send (Vers vMix)")
+                    .font(.caption2.bold().monospaced())
+                    .foregroundColor(.gray)
+                Spacer()
+                Text(ndiController.state.sendActive ? "TX ACTIF" : "TX OFF")
+                    .font(.caption2.bold().monospaced())
+                    .foregroundColor(ndiController.state.sendActive ? BroadcastTheme.afGreen : .gray)
+            }
+
+            HStack(spacing: 8) {
+                TextField("Nom source NDI", text: $ndiSendNameInput)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .padding(8)
+                    .background(BroadcastTheme.bgControl)
+                    .cornerRadius(6)
+                    .font(.caption.monospaced())
+
+                Button(ndiController.state.sendActive ? "Stop TX" : "Publier NDI") {
+                    if ndiController.state.sendActive {
+                        ndiController.stopSend()
+                    } else {
+                        ndiController.startSend(sourceName: ndiSendNameInput)
+                    }
+                }
+                .buttonStyle(StudioActionButtonStyle(
+                    tint: ndiController.state.sendActive ? BroadcastTheme.tallyRed : BroadcastTheme.accentCyan
+                ))
+                .frame(width: 118)
+            }
+
+            Text(ndiController.state.sendStatusText)
+                .font(.caption2.monospaced())
+                .foregroundColor(.gray)
+
+            Divider().background(BroadcastTheme.border)
+
+            HStack {
+                Text("NDI Receive (Retour vMix)")
+                    .font(.caption2.bold().monospaced())
+                    .foregroundColor(.gray)
+                Spacer()
+                Button("Rafraichir") {
+                    ndiController.refreshSources()
+                }
+                .buttonStyle(StudioSmallButtonStyle())
+            }
+
+            if ndiController.state.availableSources.isEmpty {
+                Text("Aucune source NDI detectee (verifiez Wi-Fi / mDNS).")
+                    .font(.caption2.monospaced())
+                    .foregroundColor(.gray)
+                    .padding(6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(BroadcastTheme.bgControl)
+                    .cornerRadius(6)
+            } else {
+                Picker("Source NDI", selection: Binding(
+                    get: { ndiController.state.selectedSource },
+                    set: { ndiController.selectSource($0) }
+                )) {
+                    ForEach(ndiController.state.availableSources, id: \.self) { src in
+                        Text(src).tag(src)
+                    }
+                }
+                .pickerStyle(.menu)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(BroadcastTheme.bgControl)
+                .cornerRadius(6)
+                .tint(.white)
+            }
+
+            HStack(spacing: 8) {
+                Picker("Qualite", selection: $selectedNdiQuality) {
+                    ForEach(NdiQualityPreset.allCases) { preset in
+                        Text(preset.label).tag(preset)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                Toggle("Mute", isOn: Binding(
+                    get: { ndiController.state.isMuted },
+                    set: { ndiController.setMuted($0) }
+                ))
+                .labelsHidden()
+                .tint(BroadcastTheme.amber)
+
+                Text(ndiController.state.isMuted ? "MUTE" : "SON")
+                    .font(.caption2.bold().monospaced())
+                    .foregroundColor(ndiController.state.isMuted ? BroadcastTheme.amber : BroadcastTheme.afGreen)
+            }
+
+            HStack(spacing: 8) {
+                Button(ndiController.state.receiveActive ? "Stop RX" : "Recevoir") {
+                    if ndiController.state.receiveActive {
+                        ndiController.stopReceive()
+                    } else {
+                        ndiController.startReceive(
+                            sourceName: ndiController.state.selectedSource,
+                            quality: selectedNdiQuality
+                        )
+                        monitorSource = .ndiReturn
+                    }
+                }
+                .buttonStyle(StudioActionButtonStyle(
+                    tint: ndiController.state.receiveActive ? BroadcastTheme.tallyRed : BroadcastTheme.afGreen
+                ))
+
+                Button(monitorSource == .ndiReturn ? "Voir Camera" : "Voir Retour") {
+                    monitorSource = (monitorSource == .ndiReturn) ? .cameraLiveview : .ndiReturn
+                }
+                .buttonStyle(StudioActionButtonStyle(tint: Color.blue.opacity(0.75)))
+            }
+
+            Text(ndiController.state.receiveStatusText)
+                .font(.caption2.monospaced())
+                .foregroundColor(.gray)
+
+            Divider().background(BroadcastTheme.border)
+
+            Button {
+                if ndiController.state.isRecordingMp4 {
+                    ndiController.stopRecordingMp4()
+                } else {
+                    ndiController.startRecordingMp4()
+                }
+            } label: {
+                HStack {
+                    Image(systemName: ndiController.state.isRecordingMp4 ? "stop.circle.fill" : "record.circle")
+                    Text(ndiController.state.isRecordingMp4
+                         ? "STOP REC MP4 (\(BroadcastTheme.formatDuration(ndiController.state.recordingElapsedSec)))"
+                         : "● REC NDI (.mp4 -> Photos)")
+                }
+                .font(.caption.bold().monospaced())
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+                .background(
+                    ndiController.state.isRecordingMp4
+                    ? BroadcastTheme.tallyRed
+                    : (ndiController.state.receiveActive ? Color(red: 0.62, green: 0.12, blue: 0.12) : BroadcastTheme.bgControl)
+                )
+                .foregroundColor(.white)
+                .cornerRadius(7)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!ndiController.state.receiveActive && !ndiController.state.isRecordingMp4)
+
+            if !ndiController.state.lastRecordingStatus.isEmpty {
+                Text(ndiController.state.lastRecordingStatus)
+                    .font(.caption2.monospaced())
+                    .foregroundColor(ndiController.state.isRecordingMp4 ? BroadcastTheme.tallyRed : .white.opacity(0.85))
+            }
+
+            if !ndiController.state.recentLogs.isEmpty {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        ForEach(Array(ndiController.state.recentLogs.suffix(8).enumerated()), id: \.offset) { _, line in
+                            Text(line)
+                                .font(.caption2.monospaced())
+                                .foregroundColor(.white.opacity(0.8))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+                .frame(height: 68)
+                .padding(6)
+                .background(Color.black.opacity(0.35))
+                .cornerRadius(6)
             }
         }
     }

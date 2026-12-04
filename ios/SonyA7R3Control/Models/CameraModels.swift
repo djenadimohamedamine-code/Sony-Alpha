@@ -90,6 +90,55 @@ struct BroadcastGuidesConfig {
     var showCenterCrosshair: Bool = true
 }
 
+enum NdiQualityPreset: Int, CaseIterable, Identifiable, Sendable {
+    case highest = 0
+    case proxy480p = 1
+
+    var id: Int { rawValue }
+
+    var label: String {
+        switch self {
+        case .highest:   return "Haute Qualite"
+        case .proxy480p: return "Proxy 480p"
+        }
+    }
+}
+
+enum MonitorViewSource: Int, CaseIterable, Identifiable, Sendable {
+    case cameraLiveview = 0
+    case ndiReturn = 1
+
+    var id: Int { rawValue }
+
+    var label: String {
+        switch self {
+        case .cameraLiveview: return "Camera a7R III"
+        case .ndiReturn:      return "Retour NDI (vMix)"
+        }
+    }
+}
+
+struct NdiState {
+    var isInitialized: Bool = false
+    var sendActive: Bool = false
+    var sendSourceName: String = "SonyA7R3_Control"
+    var sendStatusText: String = "NDI Send inactif"
+
+    var availableSources: [String] = []
+    var selectedSource: String = ""
+    var receiveActive: Bool = false
+    var receiveQuality: NdiQualityPreset = .highest
+    var receiveStatusText: String = "NDI Receive inactif"
+    var receivedResolution: String = ""
+    var receivedFps: Double = 0.0
+    var isMuted: Bool = false
+
+    var isRecordingMp4: Bool = false
+    var recordingElapsedSec: Double = 0.0
+    var lastRecordingStatus: String = ""
+    var recentLogs: [String] = []
+}
+
 struct CameraState {
     var connectionState: ConnectionState = .disconnected
     var statusText: String = "Non connecte"

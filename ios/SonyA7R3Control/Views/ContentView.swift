@@ -2,7 +2,9 @@ import SwiftUI
 
 struct ContentView: View {
     @ObservedObject var controller: SonyWifiController
+    @ObservedObject var ndiController: NDIController
     @State private var didAutoConnect = false
+    @State private var monitorSource: MonitorViewSource = .cameraLiveview
 
     var body: some View {
         GeometryReader { geo in
@@ -13,16 +15,32 @@ struct ContentView: View {
 
                 if isLandscape {
                     HStack(alignment: .top, spacing: 10) {
-                        LiveviewViewportView(controller: controller)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        LiveviewViewportView(
+                            controller: controller,
+                            ndiController: ndiController,
+                            monitorSource: $monitorSource
+                        )
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                        BroadcastControlsView(controller: controller)
-                            .frame(width: min(390, max(310, geo.size.width * 0.36)))
+                        BroadcastControlsView(
+                            controller: controller,
+                            ndiController: ndiController,
+                            monitorSource: $monitorSource
+                        )
+                        .frame(width: min(390, max(310, geo.size.width * 0.36)))
                     }
                 } else {
                     VStack(spacing: 10) {
-                        LiveviewViewportView(controller: controller)
-                        BroadcastControlsView(controller: controller)
+                        LiveviewViewportView(
+                            controller: controller,
+                            ndiController: ndiController,
+                            monitorSource: $monitorSource
+                        )
+                        BroadcastControlsView(
+                            controller: controller,
+                            ndiController: ndiController,
+                            monitorSource: $monitorSource
+                        )
                     }
                 }
             }
@@ -30,6 +48,9 @@ struct ContentView: View {
             .background(BroadcastTheme.bgRoot.ignoresSafeArea())
         }
         .onAppear {
+            controller.onLiveviewCGImage = { [weak ndiController] cgImg in
+                ndiController?.pushLiveviewFrame(cgImg)
+            }
             if !didAutoConnect {
                 didAutoConnect = true
                 controller.connect(ipAddress: "192.168.122.1", port: 8080, autoSimFallback: true, runSsdpFirst: false)
@@ -68,6 +89,24 @@ struct ContentView: View {
 
                 if controller.state.isRecording {
                     Text("● REC \(BroadcastTheme.formatDuration(controller.state.recordingElapsedSec))")
+                        .font(.caption.bold().monospaced())
+                        .foregroundColor(BroadcastTheme.tallyRed)
+                }
+
+                if ndiController.state.sendActive {
+                    Text("[NDI TX]")
+                        .font(.caption.bold().monospaced())
+                        .foregroundColor(BroadcastTheme.afGreen)
+                }
+
+                if ndiController.state.receiveActive {
+                    Text("[NDI RX]")
+                        .font(.caption.bold().monospaced())
+                        .foregroundColor(BroadcastTheme.accentCyan)
+                }
+
+                if ndiController.state.isRecordingMp4 {
+                    Text("● MP4 \(BroadcastTheme.formatDuration(ndiController.state.recordingElapsedSec))")
                         .font(.caption.bold().monospaced())
                         .foregroundColor(BroadcastTheme.tallyRed)
                 }

@@ -2,44 +2,125 @@ import SwiftUI
 
 struct LiveviewViewportView: View {
     @ObservedObject var controller: SonyWifiController
+    @ObservedObject var ndiController: NDIController
+    @Binding var monitorSource: MonitorViewSource
 
     var body: some View {
         VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                Picker("Moniteur", selection: $monitorSource) {
+                    ForEach(MonitorViewSource.allCases) { src in
+                        Text(src.label).tag(src)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                if ndiController.state.sendActive {
+                    Text("TX")
+                        .font(.caption2.bold().monospaced())
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(BroadcastTheme.afGreen.opacity(0.22))
+                        .foregroundColor(BroadcastTheme.afGreen)
+                        .cornerRadius(4)
+                }
+
+                if ndiController.state.isRecordingMp4 {
+                    Text("● MP4")
+                        .font(.caption2.bold().monospaced())
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(BroadcastTheme.tallyRed.opacity(0.25))
+                        .foregroundColor(BroadcastTheme.tallyRed)
+                        .cornerRadius(4)
+                }
+            }
+
             ZStack {
                 Color.black
 
                 GeometryReader { outerGeo in
                     let fitted = fit16by9(in: outerGeo.size)
                     ZStack {
-                        if let img = controller.liveviewImage {
-                            Image(uiImage: img)
-                                .resizable()
-                                .interpolation(.medium)
+                        if monitorSource == .cameraLiveview {
+                            if let img = controller.liveviewImage {
+                                Image(uiImage: img)
+                                    .resizable()
+                                    .interpolation(.medium)
+                                    .frame(width: fitted.width, height: fitted.height)
+                            } else {
+                                VStack(spacing: 8) {
+                                    ProgressView()
+                                        .tint(BroadcastTheme.accentCyan)
+                                    Text("En attente du flux Live View...")
+                                        .font(.caption.monospaced())
+                                        .foregroundColor(.gray)
+                                }
                                 .frame(width: fitted.width, height: fitted.height)
-                        } else {
-                            VStack(spacing: 8) {
-                                ProgressView()
-                                    .tint(BroadcastTheme.accentCyan)
-                                Text("En attente du flux Live View...")
-                                    .font(.caption.monospaced())
-                                    .foregroundColor(.gray)
+                                .background(Color(white: 0.08))
                             }
-                            .frame(width: fitted.width, height: fitted.height)
-                            .background(Color(white: 0.08))
-                        }
 
-                        BroadcastOverlayCanvas(
-                            state: controller.state,
-                            guides: controller.guides
-                        )
-                        .frame(width: fitted.width, height: fitted.height)
-                        .allowsHitTesting(false)
+                            BroadcastOverlayCanvas(
+                                state: controller.state,
+                                guides: controller.guides
+                            )
+                            .frame(width: fitted.width, height: fitted.height)
+                            .allowsHitTesting(false)
+                        } else {
+                            if let ndiImg = ndiController.receivedImage {
+                                Image(uiImage: ndiImg)
+                                    .resizable()
+                                    .aspectRatio(contentMode: .fit)
+                                    .frame(width: fitted.width, height: fitted.height)
+                            } else {
+                                VStack(spacing: 8) {
+                                    if ndiController.state.receiveActive {
+                                        ProgressView()
+                                            .tint(BroadcastTheme.accentCyan)
+                                    } else {
+                                        Image(systemName: "tv")
+                                            .font(.title2)
+                                            .foregroundColor(BroadcastTheme.accentCyan)
+                                    }
+                                    Text(ndiController.state.receiveActive
+                                         ? "Connexion au flux NDI \(ndiController.state.selectedSource)..."
+                                         : "Retour NDI inactif - lancez NDI Receive dans le panneau.")
+                                        .font(.caption.monospaced())
+                                        .foregroundColor(.gray)
+                                        .multilineTextAlignment(.center)
+                                        .padding(.horizontal, 12)
+                                }
+                                .frame(width: fitted.width, height: fitted.height)
+                                .background(Color(white: 0.08))
+                            }
+
+                            if ndiController.state.isRecordingMp4 {
+                                VStack {
+                                    HStack {
+                                        Text("● REC MP4 \(BroadcastTheme.formatDuration(ndiController.state.recordingElapsedSec))")
+                                            .font(.caption2.bold().monospaced())
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 4)
+                                            .background(BroadcastTheme.tallyRed.opacity(0.85))
+                                            .foregroundColor(.white)
+                                            .cornerRadius(4)
+                                        Spacer()
+                                    }
+                                    Spacer()
+                                }
+                                .padding(8)
+                                .frame(width: fitted.width, height: fitted.height)
+                                .allowsHitTesting(false)
+                            }
+                        }
                     }
                     .contentShape(Rectangle())
                     .gesture(
                         DragGesture(minimumDistance: 0)
                             .onEnded { value in
-                                guard fitted.width > 1, fitted.height > 1 else { return }
+                                guard monitorSource == .cameraLiveview,
+                                      fitted.width > 1,
+                                      fitted.height > 1 else { return }
                                 let normX = max(0.0, min(100.0, (value.location.x / fitted.width) * 100.0))
                                 let normY = max(0.0, min(100.0, (value.location.y / fitted.height) * 100.0))
                                 controller.setTouchAFPosition(normX: normX, normY: normY)
@@ -52,39 +133,63 @@ struct LiveviewViewportView: View {
             .clipShape(RoundedRectangle(cornerRadius: 6))
             .overlay(
                 RoundedRectangle(cornerRadius: 6)
-                    .stroke(
-                        controller.state.isRecording ? BroadcastTheme.tallyRed : BroadcastTheme.border,
-                        lineWidth: controller.state.isRecording ? 2.5 : 1.0
-                    )
+                    .stroke(viewportBorderColor, lineWidth: viewportBorderWidth)
             )
 
-            // Barre de progression Clear Image Zoom (0% -> 100% = 1.00x -> 2.00x)
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    let cizMult = 1.0 + (controller.state.zoomPercent / 100.0)
-                    Text(String(format: "Clear Image Zoom (HDMI Out): %.0f%% (%.2fx)", controller.state.zoomPercent, cizMult))
-                        .font(.caption.monospaced())
-                        .foregroundColor(.white.opacity(0.9))
-                    Spacer()
-                    Text("Touchez l'image : Touch AF")
-                        .font(.caption2.monospaced())
-                        .foregroundColor(.gray)
-                }
-
-                ProgressView(value: controller.state.zoomPercent, total: 100.0)
-                    .tint(BroadcastTheme.accentCyan)
-
-                if controller.state.timedZoomRunning {
-                    HStack(spacing: 8) {
-                        Text(controller.state.timedZoomLabel)
+            if monitorSource == .cameraLiveview {
+                // Barre de progression Clear Image Zoom (0% -> 100% = 1.00x -> 2.00x)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        let cizMult = 1.0 + (controller.state.zoomPercent / 100.0)
+                        Text(String(format: "Clear Image Zoom (HDMI Out): %.0f%% (%.2fx)", controller.state.zoomPercent, cizMult))
+                            .font(.caption.monospaced())
+                            .foregroundColor(.white.opacity(0.9))
+                        Spacer()
+                        Text("Touchez l'image : Touch AF")
                             .font(.caption2.monospaced())
-                            .foregroundColor(BroadcastTheme.amber)
-                        ProgressView(value: controller.state.timedZoomProgress, total: 1.0)
-                            .tint(BroadcastTheme.amber)
+                            .foregroundColor(.gray)
+                    }
+
+                    ProgressView(value: controller.state.zoomPercent, total: 100.0)
+                        .tint(BroadcastTheme.accentCyan)
+
+                    if controller.state.timedZoomRunning {
+                        HStack(spacing: 8) {
+                            Text(controller.state.timedZoomLabel)
+                                .font(.caption2.monospaced())
+                                .foregroundColor(BroadcastTheme.amber)
+                            ProgressView(value: controller.state.timedZoomProgress, total: 1.0)
+                                .tint(BroadcastTheme.amber)
+                        }
                     }
                 }
+                .padding(.horizontal, 4)
+            } else {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(ndiController.state.receiveActive
+                             ? "NDI RX: \(ndiController.state.selectedSource)"
+                             : "NDI RX inactif")
+                            .font(.caption.monospaced())
+                            .foregroundColor(.white.opacity(0.9))
+                            .lineLimit(1)
+                        Spacer()
+                        if !ndiController.state.receivedResolution.isEmpty {
+                            Text(String(format: "%@ | %.1f FPS", ndiController.state.receivedResolution, ndiController.state.receivedFps))
+                                .font(.caption2.monospaced())
+                                .foregroundColor(BroadcastTheme.accentCyan)
+                        }
+                    }
+
+                    if !ndiController.state.lastRecordingStatus.isEmpty {
+                        Text(ndiController.state.lastRecordingStatus)
+                            .font(.caption2.monospaced())
+                            .foregroundColor(ndiController.state.isRecordingMp4 ? BroadcastTheme.tallyRed : .gray)
+                            .lineLimit(1)
+                    }
+                }
+                .padding(.horizontal, 4)
             }
-            .padding(.horizontal, 4)
         }
         .padding(10)
         .background(BroadcastTheme.bgPanel)
@@ -93,6 +198,25 @@ struct LiveviewViewportView: View {
             RoundedRectangle(cornerRadius: 8)
                 .stroke(BroadcastTheme.border, lineWidth: 1)
         )
+    }
+
+    private var viewportBorderColor: Color {
+        if monitorSource == .cameraLiveview {
+            return controller.state.isRecording ? BroadcastTheme.tallyRed : BroadcastTheme.border
+        } else {
+            if ndiController.state.isRecordingMp4 {
+                return BroadcastTheme.tallyRed
+            }
+            return ndiController.state.receiveActive ? BroadcastTheme.accentCyan : BroadcastTheme.border
+        }
+    }
+
+    private var viewportBorderWidth: CGFloat {
+        if (monitorSource == .cameraLiveview && controller.state.isRecording)
+            || (monitorSource == .ndiReturn && ndiController.state.isRecordingMp4) {
+            return 2.5
+        }
+        return 1.0
     }
 
     private func fit16by9(in size: CGSize) -> CGSize {
