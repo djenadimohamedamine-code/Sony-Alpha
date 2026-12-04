@@ -4,6 +4,7 @@ struct LiveviewViewportView: View {
     @ObservedObject var controller: SonyWifiController
     @ObservedObject var ndiController: NDIController
     @Binding var monitorSource: MonitorViewSource
+    @Binding var isCleanFullscreen: Bool
 
     var body: some View {
         VStack(spacing: 8) {
@@ -130,6 +131,27 @@ struct LiveviewViewportView: View {
                 }
             }
             .aspectRatio(16.0 / 9.0, contentMode: .fit)
+            .overlay(alignment: .bottomTrailing) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        isCleanFullscreen = true
+                    }
+                } label: {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.92))
+                        .padding(7)
+                        .background(Color.black.opacity(0.48))
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6)
+                                .stroke(Color.white.opacity(0.18), lineWidth: 0.8)
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Plein ecran")
+                .padding(8)
+            }
             .clipShape(RoundedRectangle(cornerRadius: 6))
             .overlay(
                 RoundedRectangle(cornerRadius: 6)
@@ -302,6 +324,113 @@ private struct BroadcastOverlayCanvas: View {
                 afPath.addLine(to: CGPoint(x: r, y: b - arm))
 
                 ctx.stroke(afPath, with: .color(BroadcastTheme.afGreen), lineWidth: 2.0)
+            }
+        }
+    }
+}
+
+struct CleanFullscreenLiveviewView: View {
+    @ObservedObject var controller: SonyWifiController
+    @ObservedObject var ndiController: NDIController
+    let monitorSource: MonitorViewSource
+    @Binding var isPresented: Bool
+
+    @State private var showExitButton: Bool = false
+    @State private var exitHideTask: Task<Void, Never>?
+
+    private var activeImage: UIImage? {
+        monitorSource == .cameraLiveview ? controller.liveviewImage : ndiController.receivedImage
+    }
+
+    var body: some View {
+        ZStack {
+            ZStack {
+                Color.black
+                    .ignoresSafeArea()
+
+                if let img = activeImage {
+                    Image(uiImage: img)
+                        .resizable()
+                        .interpolation(.medium)
+                        .scaledToFit()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    VStack(spacing: 8) {
+                        ProgressView()
+                            .tint(.white.opacity(0.65))
+                        Text("En attente du flux Live View...")
+                            .font(.caption.monospaced())
+                            .foregroundColor(.gray)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .ignoresSafeArea()
+            .contentShape(Rectangle())
+            .gesture(
+                TapGesture(count: 2)
+                    .onEnded {
+                        exitFullscreen()
+                    }
+                    .exclusively(before:
+                        TapGesture(count: 1)
+                            .onEnded {
+                                revealExitButtonTemporarily()
+                            }
+                    )
+            )
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if showExitButton {
+                Button {
+                    exitFullscreen()
+                } label: {
+                    Image(systemName: "arrow.down.right.and.arrow.up.left")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(.white)
+                        .padding(10)
+                        .background(Color.black.opacity(0.55))
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8)
+                                .stroke(Color.white.opacity(0.22), lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Quitter plein ecran")
+                .padding(16)
+                .transition(.opacity)
+            }
+        }
+        .onDisappear {
+            exitHideTask?.cancel()
+            exitHideTask = nil
+            showExitButton = false
+        }
+    }
+
+    @MainActor
+    private func exitFullscreen() {
+        exitHideTask?.cancel()
+        exitHideTask = nil
+        showExitButton = false
+        withAnimation(.easeInOut(duration: 0.2)) {
+            isPresented = false
+        }
+    }
+
+    @MainActor
+    private func revealExitButtonTemporarily() {
+        exitHideTask?.cancel()
+        withAnimation(.easeInOut(duration: 0.18)) {
+            showExitButton = true
+        }
+        exitHideTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.25)) {
+                showExitButton = false
             }
         }
     }

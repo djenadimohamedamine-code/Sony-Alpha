@@ -5,8 +5,40 @@ struct ContentView: View {
     @ObservedObject var ndiController: NDIController
     @State private var didAutoConnect = false
     @State private var monitorSource: MonitorViewSource = .cameraLiveview
+    @State private var isCleanFullscreen = false
 
     var body: some View {
+        ZStack {
+            mainInterface
+                .opacity(isCleanFullscreen ? 0 : 1)
+                .allowsHitTesting(!isCleanFullscreen)
+                .accessibilityHidden(isCleanFullscreen)
+
+            if isCleanFullscreen {
+                CleanFullscreenLiveviewView(
+                    controller: controller,
+                    ndiController: ndiController,
+                    monitorSource: monitorSource,
+                    isPresented: $isCleanFullscreen
+                )
+                .zIndex(10)
+                .transition(.opacity)
+            }
+        }
+        .statusBarHidden(isCleanFullscreen)
+        .persistentSystemOverlays(isCleanFullscreen ? .hidden : .automatic)
+        .onAppear {
+            controller.onLiveviewCGImage = { [weak ndiController] cgImg in
+                ndiController?.pushLiveviewFrame(cgImg)
+            }
+            if !didAutoConnect {
+                didAutoConnect = true
+                controller.connect(ipAddress: "192.168.122.1", port: 8080, autoSimFallback: true, runSsdpFirst: false)
+            }
+        }
+    }
+
+    private var mainInterface: some View {
         GeometryReader { geo in
             let isLandscape = geo.size.width > geo.size.height
 
@@ -18,7 +50,8 @@ struct ContentView: View {
                         LiveviewViewportView(
                             controller: controller,
                             ndiController: ndiController,
-                            monitorSource: $monitorSource
+                            monitorSource: $monitorSource,
+                            isCleanFullscreen: $isCleanFullscreen
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -34,7 +67,8 @@ struct ContentView: View {
                         LiveviewViewportView(
                             controller: controller,
                             ndiController: ndiController,
-                            monitorSource: $monitorSource
+                            monitorSource: $monitorSource,
+                            isCleanFullscreen: $isCleanFullscreen
                         )
                         BroadcastControlsView(
                             controller: controller,
@@ -46,15 +80,6 @@ struct ContentView: View {
             }
             .padding(10)
             .background(BroadcastTheme.bgRoot.ignoresSafeArea())
-        }
-        .onAppear {
-            controller.onLiveviewCGImage = { [weak ndiController] cgImg in
-                ndiController?.pushLiveviewFrame(cgImg)
-            }
-            if !didAutoConnect {
-                didAutoConnect = true
-                controller.connect(ipAddress: "192.168.122.1", port: 8080, autoSimFallback: true, runSsdpFirst: false)
-            }
         }
     }
 
