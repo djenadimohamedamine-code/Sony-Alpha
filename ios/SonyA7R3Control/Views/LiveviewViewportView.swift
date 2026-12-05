@@ -336,7 +336,7 @@ struct CleanFullscreenLiveviewView: View {
     @Binding var isPresented: Bool
 
     @State private var showExitButton: Bool = false
-    @State private var exitHideTask: Task<Void, Never>?
+    @State private var revealToken: Int = 0
 
     private var activeImage: UIImage? {
         monitorSource == .cameraLiveview ? controller.liveviewImage : ndiController.receivedImage
@@ -371,12 +371,18 @@ struct CleanFullscreenLiveviewView: View {
             .gesture(
                 TapGesture(count: 2)
                     .onEnded {
-                        exitFullscreen()
+                        showExitButton = false
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            isPresented = false
+                        }
                     }
                     .exclusively(before:
                         TapGesture(count: 1)
                             .onEnded {
-                                revealExitButtonTemporarily()
+                                withAnimation(.easeInOut(duration: 0.18)) {
+                                    showExitButton = true
+                                }
+                                revealToken &+= 1
                             }
                     )
             )
@@ -384,7 +390,10 @@ struct CleanFullscreenLiveviewView: View {
         .overlay(alignment: .bottomTrailing) {
             if showExitButton {
                 Button {
-                    exitFullscreen()
+                    showExitButton = false
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        isPresented = false
+                    }
                 } label: {
                     Image(systemName: "arrow.down.right.and.arrow.up.left")
                         .font(.system(size: 15, weight: .semibold))
@@ -403,35 +412,18 @@ struct CleanFullscreenLiveviewView: View {
                 .transition(.opacity)
             }
         }
-        .onDisappear {
-            exitHideTask?.cancel()
-            exitHideTask = nil
-            showExitButton = false
-        }
-    }
-
-    @MainActor
-    private func exitFullscreen() {
-        exitHideTask?.cancel()
-        exitHideTask = nil
-        showExitButton = false
-        withAnimation(.easeInOut(duration: 0.2)) {
-            isPresented = false
-        }
-    }
-
-    @MainActor
-    private func revealExitButtonTemporarily() {
-        exitHideTask?.cancel()
-        withAnimation(.easeInOut(duration: 0.18)) {
-            showExitButton = true
-        }
-        exitHideTask = Task { @MainActor in
+        .task(id: revealToken) {
+            guard revealToken > 0 else { return }
             try? await Task.sleep(nanoseconds: 2_000_000_000)
             guard !Task.isCancelled else { return }
-            withAnimation(.easeInOut(duration: 0.25)) {
-                showExitButton = false
+            await MainActor.run {
+                withAnimation(.easeInOut(duration: 0.25)) {
+                    showExitButton = false
+                }
             }
+        }
+        .onDisappear {
+            showExitButton = false
         }
     }
 }
