@@ -340,32 +340,29 @@ struct BroadcastControlsView: View {
     private var exposureAndRecSection: some View {
         StudioSectionCard(title: "EXPOSITION & ENREGISTREMENT") {
             HStack(spacing: 8) {
-                Menu {
-                    ForEach(controller.state.isoCandidates, id: \.self) { iso in
-                        Button(iso) { controller.setIsoSpeedRate(iso) }
-                    }
-                } label: {
-                    ExposurePill(label: "ISO", value: controller.state.currentIso)
-                }
-                .buttonStyle(.plain)
+                ExposureDropdownTile(
+                    title: "ISO",
+                    currentDisplay: controller.state.currentIso,
+                    candidates: controller.state.isoCandidates,
+                    itemDisplay: { $0 },
+                    onSelect: { controller.setIsoSpeedRate($0) }
+                )
 
-                Menu {
-                    ForEach(controller.state.fNumberCandidates, id: \.self) { fNum in
-                        Button("f/\(fNum)") { controller.setFNumber(fNum) }
-                    }
-                } label: {
-                    ExposurePill(label: "OUV.", value: "f/\(controller.state.currentFNumber)")
-                }
-                .buttonStyle(.plain)
+                ExposureDropdownTile(
+                    title: "OUV. (DIAPH)",
+                    currentDisplay: "f/\(controller.state.currentFNumber)",
+                    candidates: controller.state.fNumberCandidates,
+                    itemDisplay: { "f/\($0)" },
+                    onSelect: { controller.setFNumber($0) }
+                )
 
-                Menu {
-                    ForEach(controller.state.shutterSpeedCandidates, id: \.self) { spd in
-                        Button(spd) { controller.setShutterSpeed(spd) }
-                    }
-                } label: {
-                    ExposurePill(label: "VIT.", value: controller.state.currentShutterSpeed)
-                }
-                .buttonStyle(.plain)
+                ExposureDropdownTile(
+                    title: "SHUTTER",
+                    currentDisplay: controller.state.currentShutterSpeed,
+                    candidates: controller.state.shutterSpeedCandidates,
+                    itemDisplay: { $0 },
+                    onSelect: { controller.setShutterSpeed($0) }
+                )
             }
 
             HStack(spacing: 8) {
@@ -714,28 +711,71 @@ private struct HoldZoomButton: View {
     }
 }
 
-private struct ExposurePill: View {
-    let label: String
-    let value: String
+private struct ExposureDropdownTile: View {
+    let title: String
+    let currentDisplay: String
+    let candidates: [String]
+    let itemDisplay: (String) -> String
+    let onSelect: (String) -> Void
+
+    private var uniqueCandidates: [String] {
+        var seen = Set<String>()
+        return candidates.filter {
+            let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !trimmed.isEmpty && seen.insert($0).inserted
+        }
+    }
 
     var body: some View {
-        VStack(spacing: 2) {
-            Text(label)
-                .font(.caption2.monospaced())
+        VStack(spacing: 4) {
+            Text(title)
+                .font(.caption2.bold().monospaced())
                 .foregroundColor(.gray)
-            Text(value)
-                .font(.callout.bold().monospaced())
-                .foregroundColor(.white)
+                .lineLimit(1)
+
+            Menu {
+                ForEach(uniqueCandidates, id: \.self) { candidate in
+                    Button {
+                        onSelect(candidate)
+                    } label: {
+                        if itemDisplay(candidate) == currentDisplay {
+                            Label(itemDisplay(candidate), systemImage: "checkmark")
+                        } else {
+                            Text(itemDisplay(candidate))
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .id("\(title)_\(candidate)")
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(currentDisplay)
+                        .font(.callout.bold().monospaced())
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(BroadcastTheme.accentCyan)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 9)
+                .background(BroadcastTheme.bgControl)
+                .cornerRadius(6)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(BroadcastTheme.border, lineWidth: 1)
+                )
+                .contentShape(Rectangle())
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 8)
-        .background(BroadcastTheme.bgControl)
-        .cornerRadius(6)
-        .overlay(
-            RoundedRectangle(cornerRadius: 6)
-                .stroke(BroadcastTheme.border, lineWidth: 1)
-        )
-        .contentShape(Rectangle())
     }
 }
 

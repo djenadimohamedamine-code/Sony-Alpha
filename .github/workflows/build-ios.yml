@@ -54,6 +54,7 @@ jobs:
       - name: Build iOS App (Release Unsigned)
         run: |
           cd ios
+          set +e
           xcodebuild clean build \
             -project SonyA7R3Control.xcodeproj \
             -scheme SonyA7R3Control \
@@ -62,7 +63,23 @@ jobs:
             -derivedDataPath build \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee build.log
+          RC=${PIPESTATUS[0]}
+          set -e
+          if [ "$RC" -ne 0 ]; then
+            echo "::error::xcodebuild failed with exit code $RC"
+            (grep -E "(error:|fatal error:|Undefined symbols|ld: |clang: error)" build.log || true) | head -n 20 | while IFS= read -r line; do
+              echo "::error::${line}"
+            done
+            {
+              echo "### xcodebuild errors (exit $RC)"
+              echo '```'
+              tail -n 80 build.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit "$RC"
+          fi
+          rm -f build.log
 
       - name: Package IPA (Payload)
         run: |
