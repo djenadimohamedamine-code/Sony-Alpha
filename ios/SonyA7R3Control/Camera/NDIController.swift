@@ -712,8 +712,9 @@ private final class NdiEngine: NSObject, @unchecked Sendable {
                let pcmBuffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(numSamples)) {
                 pcmBuffer.frameLength = AVAudioFrameCount(numSamples)
                 if let floatChannels = pcmBuffer.floatChannelData {
+                    let rawAudio = UnsafeRawPointer(data)
                     for ch in 0..<min(numChannels, 2) {
-                        let src = data.advanced(by: ch * actualStride)
+                        let src = rawAudio.advanced(by: ch * actualStride)
                         memcpy(floatChannels[ch], src, numSamples * 4)
                     }
                     if numChannels == 1 && format.channelCount == 2 {
@@ -728,9 +729,10 @@ private final class NdiEngine: NSObject, @unchecked Sendable {
         let recordingNow = lock.withNdiLock { isRecording }
         if recordingNow {
             var interleaved = [Float](repeating: 0, count: numSamples * 2)
-            let leftPtr = data
+            let rawAudio = UnsafeRawPointer(data)
+            let leftPtr = rawAudio.assumingMemoryBound(to: Float.self)
             let rightPtr = (numChannels >= 2)
-                ? data.advanced(by: actualStride)
+                ? rawAudio.advanced(by: actualStride).assumingMemoryBound(to: Float.self)
                 : leftPtr
 
             for i in 0..<numSamples {
@@ -1049,7 +1051,7 @@ private final class NdiEngine: NSObject, @unchecked Sendable {
 
         guard dataSize > 0 else { return }
         let copyStatus = pcmData.withUnsafeBytes { rawBuf -> OSStatus in
-            guard let ptr = rawBuf.baseAddress else { return kCMBlockBufferBadLengthErr }
+            guard let ptr = rawBuf.baseAddress else { return kCMBlockBufferBadLengthParameterErr }
             return CMBlockBufferReplaceDataBytes(ptr, unwrappedBlock, 0, dataSize)
         }
         guard copyStatus == kCMBlockBufferNoErr else { return }
