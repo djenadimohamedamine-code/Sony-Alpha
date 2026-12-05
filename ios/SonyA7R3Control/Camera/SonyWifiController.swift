@@ -864,7 +864,7 @@ final class SonyWifiController: ObservableObject {
             let slice = targets[offset..<end]
             offset = end
 
-            if let found = await withTaskGroup(of: SsdpDiscoveryResult?.self) { group -> SsdpDiscoveryResult? in
+            let found = await withTaskGroup(of: SsdpDiscoveryResult?.self) { group -> SsdpDiscoveryResult? in
                 for (ip, port) in slice {
                     group.addTask { [weak self] in
                         await self?.probeSonyCamera(ip: ip, port: port, session: scanSession)
@@ -877,7 +877,8 @@ final class SonyWifiController: ObservableObject {
                     }
                 }
                 return nil
-            } {
+            }
+            if let found {
                 await MainActor.run {
                     self.state.statusText = "Trouvee : \(found.ipAddress):\(found.port)"
                 }

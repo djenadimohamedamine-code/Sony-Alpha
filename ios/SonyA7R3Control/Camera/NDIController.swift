@@ -728,9 +728,9 @@ private final class NdiEngine: NSObject, @unchecked Sendable {
         let recordingNow = lock.withNdiLock { isRecording }
         if recordingNow {
             var interleaved = [Float](repeating: 0, count: numSamples * 2)
-            let leftPtr = data.assumingMemoryBound(to: Float.self)
+            let leftPtr = data
             let rightPtr = (numChannels >= 2)
-                ? data.advanced(by: actualStride).assumingMemoryBound(to: Float.self)
+                ? data.advanced(by: actualStride)
                 : leftPtr
 
             for i in 0..<numSamples {
@@ -1047,8 +1047,9 @@ private final class NdiEngine: NSObject, @unchecked Sendable {
         )
         guard bbStatus == kCMBlockBufferNoErr, let unwrappedBlock = blockBuffer else { return }
 
+        guard dataSize > 0 else { return }
         let copyStatus = pcmData.withUnsafeBytes { rawBuf -> OSStatus in
-            guard let ptr = rawBuf.baseAddress else { return kCMBlockBufferBadArgumentErr }
+            guard let ptr = rawBuf.baseAddress else { return kCMBlockBufferBadLengthErr }
             return CMBlockBufferReplaceDataBytes(ptr, unwrappedBlock, 0, dataSize)
         }
         guard copyStatus == kCMBlockBufferNoErr else { return }

@@ -571,6 +571,7 @@ void SonyBleController::connectInternal(uint64_t bluetoothAddress) {
 #else
     using namespace winrt::Windows::Devices::Bluetooth;
     using namespace winrt::Windows::Devices::Bluetooth::GenericAttributeProfile;
+    using namespace winrt::Windows::Devices::Enumeration;
 
     stopScanInternal();
     disconnectInternal(false);
@@ -618,6 +619,39 @@ void SonyBleController::connectInternal(uint64_t bluetoothAddress) {
         );
 
         publishState(BleConnectionState::Connecting, "Decouverte GATT (" + devName + ")...", devName);
+
+        // Si Windows n'a pas encore finalise le jumelage chiffre, declenche le jumelage BLE
+        // (ce qui fait apparaitre la confirmation sur l'ecran de la Sony a7R III).
+        try {
+            const auto devInfo = device.DeviceInformation();
+            const auto pairing = devInfo.Pairing();
+            if (!pairing.IsPaired() && pairing.CanPair()) {
+                publishState(BleConnectionState::Connecting, "Jumelage BLE (" + devName + ")...", devName);
+                emitLog("BLE : demande de jumelage -> validez OK sur l'ecran de la a7R III...");
+                auto custom = pairing.Custom();
+                auto reqToken = custom.PairingRequested(
+                    [this](const DeviceInformationCustomPairing&, const DevicePairingRequestedEventArgs& args) {
+                        emitLog("BLE : confirmation jumelage envoyee (appuyez sur OK sur la camera).");
+                        args.Accept();
+                    }
+                );
+                auto pairRes = custom.PairAsync(
+                    DevicePairingKinds::ConfirmOnly,
+                    DevicePairingProtectionLevel::Encryption
+                ).get();
+                if (pairRes.Status() != DevicePairingResultStatus::Paired &&
+                    pairRes.Status() != DevicePairingResultStatus::AlreadyPaired) {
+                    pairRes = custom.PairAsync(
+                        DevicePairingKinds::ConfirmOnly,
+                        DevicePairingProtectionLevel::Default
+                    ).get();
+                }
+                custom.PairingRequested(reqToken);
+                emitLog("BLE statut jumelage : " + std::to_string(static_cast<int>(pairRes.Status())));
+            }
+        } catch (const winrt::hresult_error& ex) {
+            emitLog("BLE avertissement jumelage : " + winrt::to_string(ex.message()));
+        }
 
         GattDeviceService sonyService{nullptr};
         auto svcResult = device.GetGattServicesForUuidAsync(kSonyServiceGuid, BluetoothCacheMode::Uncached).get();
