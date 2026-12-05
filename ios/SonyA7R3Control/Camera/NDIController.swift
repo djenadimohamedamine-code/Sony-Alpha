@@ -1052,7 +1052,12 @@ private final class NdiEngine: NSObject, @unchecked Sendable {
         guard dataSize > 0 else { return }
         let copyStatus = pcmData.withUnsafeBytes { rawBuf -> OSStatus in
             guard let ptr = rawBuf.baseAddress else { return kCMBlockBufferBadLengthParameterErr }
-            return CMBlockBufferReplaceDataBytes(ptr, unwrappedBlock, 0, dataSize)
+            return CMBlockBufferReplaceDataBytes(
+                with: ptr,
+                blockBuffer: unwrappedBlock,
+                offsetIntoDestination: 0,
+                dataLength: dataSize
+            )
         }
         guard copyStatus == kCMBlockBufferNoErr else { return }
 
