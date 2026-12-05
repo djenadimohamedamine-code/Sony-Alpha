@@ -3,9 +3,11 @@ import SwiftUI
 struct ContentView: View {
     @ObservedObject var controller: SonyWifiController
     @ObservedObject var ndiController: NDIController
+    @ObservedObject var rcpManager: RcpCameraManager
     @State private var didAutoConnect = false
     @State private var monitorSource: MonitorViewSource = .cameraLiveview
     @State private var isCleanFullscreen = false
+    @State private var autoSimFallback = true
 
     var body: some View {
         ZStack {
@@ -28,6 +30,7 @@ struct ContentView: View {
         .statusBarHidden(isCleanFullscreen)
         .persistentSystemOverlays(isCleanFullscreen ? .hidden : .automatic)
         .onAppear {
+            rcpManager.attach(controller: controller)
             controller.onLiveviewCGImage = { [weak ndiController] cgImg in
                 ndiController?.pushLiveviewFrame(cgImg)
             }
@@ -44,6 +47,7 @@ struct ContentView: View {
 
             VStack(spacing: 8) {
                 topStatusBar
+                RcpSwitcherBarView(rcpManager: rcpManager, autoSimFallback: autoSimFallback)
 
                 if isLandscape {
                     HStack(alignment: .top, spacing: 10) {
@@ -58,7 +62,8 @@ struct ContentView: View {
                         BroadcastControlsView(
                             controller: controller,
                             ndiController: ndiController,
-                            monitorSource: $monitorSource
+                            monitorSource: $monitorSource,
+                            autoSimFallback: $autoSimFallback
                         )
                         .frame(width: min(390, max(310, geo.size.width * 0.36)))
                     }
@@ -73,7 +78,8 @@ struct ContentView: View {
                         BroadcastControlsView(
                             controller: controller,
                             ndiController: ndiController,
-                            monitorSource: $monitorSource
+                            monitorSource: $monitorSource,
+                            autoSimFallback: $autoSimFallback
                         )
                     }
                 }
@@ -89,6 +95,12 @@ struct ContentView: View {
                 Text("MIMO_ALPHA | SONY ILCE-7RM3 | 1080P CLEAN HDMI")
                     .font(.caption.bold().monospaced())
                     .foregroundColor(.white)
+
+                if let activeIdx = rcpManager.activeSlotIndex, activeIdx < rcpManager.slots.count {
+                    Text("[\(rcpManager.slots[activeIdx].customName)]")
+                        .font(.caption.bold().monospaced())
+                        .foregroundColor(BroadcastTheme.accentCyan)
+                }
 
                 Text("[\(controller.state.connectionState.badgeTitle)]")
                     .font(.caption.bold().monospaced())

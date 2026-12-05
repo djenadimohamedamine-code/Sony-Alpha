@@ -189,3 +189,50 @@ struct CameraState {
     // Journal recent
     var recentLogs: [String] = []
 }
+
+enum RcpSlotState: Sendable {
+    case unconfigured
+    case offline
+    case connecting
+    case active
+    case error
+
+    var shortTag: String {
+        switch self {
+        case .unconfigured: return "CONF"
+        case .offline:      return "OFF"
+        case .connecting:   return "CONN..."
+        case .active:       return "ACTIF"
+        case .error:        return "ERR"
+        }
+    }
+}
+
+struct RcpCameraSlot: Identifiable, Codable, Equatable, Sendable {
+    var slotNumber: Int
+    var customName: String
+    var ssid: String
+    var password: String
+    var ipAddress: String
+    var port: Int
+
+    var id: Int { slotNumber }
+
+    static func makeDefaultSlots() -> [RcpCameraSlot] {
+        (1...6).map { num in
+            RcpCameraSlot(
+                slotNumber: num,
+                customName: "CAM \(num)",
+                ssid: "",
+                password: "",
+                ipAddress: "192.168.122.1",
+                port: 8080
+            )
+        }
+    }
+}
+
+struct RcpSlotRuntimeStatus: Equatable, Sendable {
+    var state: RcpSlotState = .offline
+    var detail: String = "Pret"
+}

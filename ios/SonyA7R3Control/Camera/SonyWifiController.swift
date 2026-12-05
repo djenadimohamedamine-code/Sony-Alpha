@@ -1691,6 +1691,10 @@ final class SonyWifiController: ObservableObject {
         recStartTime = nil
     }
 
+    func logExternal(_ entry: String) {
+        appendLog(entry)
+    }
+
     private func appendLog(_ entry: String) {
         let fmt = DateFormatter()
         fmt.dateFormat = "HH:mm:ss"

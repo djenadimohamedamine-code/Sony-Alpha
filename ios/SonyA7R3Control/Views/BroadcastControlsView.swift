@@ -4,10 +4,10 @@ struct BroadcastControlsView: View {
     @ObservedObject var controller: SonyWifiController
     @ObservedObject var ndiController: NDIController
     @Binding var monitorSource: MonitorViewSource
+    @Binding var autoSimFallback: Bool
 
     @State private var ipInput: String = "192.168.122.1"
     @State private var portInput: String = "8080"
-    @State private var autoSimFallback: Bool = true
     @State private var ndiSendNameInput: String = "SonyA7R3_Control"
     @State private var selectedNdiQuality: NdiQualityPreset = .highest
 
@@ -21,10 +21,10 @@ struct BroadcastControlsView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 12) {
+                exposureAndRecSection
                 wifiSection
                 ndiSection
                 zoomSection
-                exposureAndRecSection
                 guidesSection
                 logsSection
             }

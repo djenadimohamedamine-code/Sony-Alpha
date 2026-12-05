@@ -36,6 +36,7 @@ targets:
       - sdk: Accelerate.framework
       - sdk: Photos.framework
       - sdk: AVFoundation.framework
+      - sdk: NetworkExtension.framework
     settings:
       base:
         INFOPLIST_FILE: SonyA7R3Control/Info.plist
