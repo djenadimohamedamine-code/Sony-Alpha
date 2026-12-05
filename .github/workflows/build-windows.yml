@@ -1,4 +1,4 @@
-name: Build SonyA7R3_Control (Windows)
+name: Build MIMO_ALPHA (Windows)
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
 
 jobs:
   build_windows:
-    name: Build Windows x64 (MSVC C++20)
+    name: Build MIMO_ALPHA Windows x64 (MSVC C++20)
     runs-on: windows-latest
 
     steps:
@@ -21,10 +21,10 @@ jobs:
         run: cmake --build build --config Release --parallel
 
       - name: Run Self-Test
-        run: .\build\Release\SonyA7R3_Control.exe --self-test
+        run: .\build\Release\MIMO_ALPHA.exe --self-test
 
       - name: Upload Windows Binary
         uses: actions/upload-artifact@v4
         with:
-          name: SonyA7R3_Control-windows-x64
-          path: build/Release/SonyA7R3_Control.exe
+          name: MIMO_ALPHA-windows-x64
+          path: build/Release/MIMO_ALPHA.exe

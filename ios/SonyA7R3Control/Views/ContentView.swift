@@ -86,7 +86,7 @@ struct ContentView: View {
     private var topStatusBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 12) {
-                Text("SONY ILCE-7RM3 | 1080P CLEAN HDMI")
+                Text("MIMO_ALPHA | SONY ILCE-7RM3 | 1080P CLEAN HDMI")
                     .font(.caption.bold().monospaced())
                     .foregroundColor(.white)
 

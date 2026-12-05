@@ -103,6 +103,7 @@ add_executable(SonyA7R3_Control
     src/video/VideoEngine.cpp
     src/ui/UIController.cpp
 )
+set_target_properties(SonyA7R3_Control PROPERTIES OUTPUT_NAME "MIMO_ALPHA")
 
 target_include_directories(SonyA7R3_Control PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src

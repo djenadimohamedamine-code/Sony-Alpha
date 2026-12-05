@@ -120,7 +120,7 @@ int main(int argc, char** argv) {
     GLFWwindow* window = glfwCreateWindow(
         1600,
         920,
-        "Sony Alpha 7R III (ILCE-7RM3) - Studio 1080p Clean HDMI + Wi-Fi Controller",
+        "MIMO_ALPHA - Sony Alpha 7R III (ILCE-7RM3) Studio Controller",
         nullptr,
         nullptr
     );

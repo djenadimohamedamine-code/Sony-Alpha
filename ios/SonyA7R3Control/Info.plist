@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>Sony a7R III</string>
+	<string>MIMO_ALPHA</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -44,13 +44,13 @@
 
 	<!-- Autorisations Bluetooth BLE (telecommande Sony RMT-P1BT / Clear Image Zoom) -->
 	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>Sony a7R III Control utilise le Bluetooth BLE (protocole Sony RMT-P1BT) pour scanner et piloter le zoom fluide de votre camera Sony Alpha 7R III.</string>
+	<string>MIMO_ALPHA utilise le Bluetooth BLE (protocole Sony RMT-P1BT) pour scanner et piloter le zoom fluide de votre camera Sony Alpha 7R III.</string>
 	<key>NSBluetoothPeripheralUsageDescription</key>
-	<string>Sony a7R III Control utilise le Bluetooth BLE pour envoyer les commandes de zoom a votre camera Sony.</string>
+	<string>MIMO_ALPHA utilise le Bluetooth BLE pour envoyer les commandes de zoom a votre camera Sony.</string>
 
 	<!-- Autorisations reseau local Wi-Fi pour decouverte NDI (vMix) & Sony a7R III -->
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Sony a7R III Control utilise le reseau local Wi-Fi pour decouvrir les sources NDI (vMix), publier son flux NDI et piloter votre camera Sony Alpha 7R III.</string>
+	<string>MIMO_ALPHA utilise le reseau local Wi-Fi pour decouvrir les sources NDI (vMix), publier son flux NDI et piloter votre camera Sony Alpha 7R III.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_ndi._tcp</string>
@@ -67,8 +67,8 @@
 
 	<!-- Autorisations Pellicule Photos pour l'enregistrement NDI MP4 (AVAssetWriter) -->
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Sony a7R III Control sauvegarde les enregistrements video NDI (MP4) dans votre Pellicule Photos.</string>
+	<string>MIMO_ALPHA sauvegarde les enregistrements video NDI (MP4) dans votre Pellicule Photos.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>Sony a7R III Control enregistre les captures video NDI MP4 directement dans votre Pellicule Photos.</string>
+	<string>MIMO_ALPHA enregistre les captures video NDI MP4 directement dans votre Pellicule Photos.</string>
 </dict>
 </plist>

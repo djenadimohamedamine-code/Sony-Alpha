@@ -163,7 +163,7 @@ void UIController::renderTopStatusBar(const sony::CameraState& state) {
             break;
     }
 
-    ImGui::TextColored(ImVec4(0.85f, 0.90f, 0.98f, 1.0f), "SONY ILCE-7RM3 | STUDIO 1080P CLEAN HDMI");
+    ImGui::TextColored(ImVec4(0.85f, 0.90f, 0.98f, 1.0f), "MIMO_ALPHA | SONY ILCE-7RM3 | 1080P CLEAN HDMI");
     ImGui::SameLine(0.0f, 20.0f);
     ImGui::TextColored(badgeColor, "[%s]", badgeText);
     ImGui::SameLine(0.0f, 14.0f);
