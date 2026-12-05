@@ -1,6 +1,7 @@
 #pragma once
 
 #include "camera/SonyWifiController.hpp"
+#include "network/WindowsWifiSwitcher.hpp"
 
 #include <array>
 #include <atomic>
@@ -9,6 +10,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace rcp {
 
@@ -42,6 +44,9 @@ struct RcpStatusSnapshot {
     bool isSwitching = false;
     std::string statusBanner = "Mode RCP pret (configurez CAM 1..6)";
     std::string configFilePath;
+    bool isScanningWifi = false;
+    std::string wifiScanStatus = "Cliquez sur Scanner Wi-Fi pour lister les reseaux DIRECT-* disponibles.";
+    std::vector<network::ScannedWifiNetwork> scannedNetworks;
     std::array<RcpCameraSlot, kMaxRcpCameras> slots;
     std::array<RcpSlotRuntimeStatus, kMaxRcpCameras> runtime;
 };
@@ -84,6 +89,11 @@ public:
     void switchToSlot(int slotIndex, bool autoSimFallback);
 
     /**
+     * @brief Declenche un scan Wi-Fi Windows asynchrone (WlanScan + WlanGetAvailableNetworkList).
+     */
+    void startWifiScan();
+
+    /**
      * @brief Retourne l'etat complet pour l'interface ImGui (synchronise avec SonyWifiController).
      */
     RcpStatusSnapshot getSnapshot() const;
@@ -104,6 +114,12 @@ private:
     int switchingSlot_ = -1;
     bool isSwitching_ = false;
     std::string statusBanner_ = "Mode RCP pret (CAM 1..6)";
+    std::string wifiScanStatus_ = "Cliquez sur Scanner Wi-Fi pour lister les reseaux DIRECT-* disponibles.";
+    std::vector<network::ScannedWifiNetwork> scannedNetworks_;
+
+    std::mutex scanThreadMutex_;
+    std::thread scanThread_;
+    std::atomic<bool> scanInProgress_{false};
 
     std::mutex workerMutex_;
     std::condition_variable workerCv_;

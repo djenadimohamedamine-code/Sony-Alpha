@@ -328,7 +328,7 @@ void UIController::renderRcpConfigModal(
 
     const ImVec2 center = ImGui::GetMainViewport()->GetCenter();
     ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(920.0f, 430.0f), ImGuiCond_Appearing);
+    ImGui::SetNextWindowSize(ImVec2(960.0f, 610.0f), ImGuiCond_Appearing);
 
     if (!ImGui::BeginPopupModal(kModalId, nullptr, ImGuiWindowFlags_NoResize)) {
         return;
@@ -337,6 +337,30 @@ void UIController::renderRcpConfigModal(
     ImGui::TextDisabled("Fichier sauvegarde : %s", rcpSnap.configFilePath.c_str());
     ImGui::SameLine(0.0f, 20.0f);
     ImGui::Checkbox("Afficher mots de passe", &showRcpPasswords_);
+
+    // Barre Scanner Wi-Fi + selection de la camera cible (CAM 1..CAM 6)
+    if (rcpSnap.isScanningWifi) {
+        ImGui::BeginDisabled();
+    }
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.14f, 0.42f, 0.58f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.18f, 0.54f, 0.74f, 1.0f));
+    if (ImGui::Button(rcpSnap.isScanningWifi ? "Scan Wi-Fi..." : "Scanner Wi-Fi", ImVec2(140.0f, 26.0f))) {
+        rcpManager.startWifiScan();
+    }
+    ImGui::PopStyleColor(2);
+    if (rcpSnap.isScanningWifi) {
+        ImGui::EndDisabled();
+    }
+
+    ImGui::SameLine(0.0f, 12.0f);
+    rcpScanTargetSlot_ = std::clamp(rcpScanTargetSlot_, 0, rcp::kMaxRcpCameras - 1);
+    const char* targetItems[] = {"CAM 1", "CAM 2", "CAM 3", "CAM 4", "CAM 5", "CAM 6"};
+    ImGui::SetNextItemWidth(110.0f);
+    ImGui::Combo("Cible clic SSID", &rcpScanTargetSlot_, targetItems, rcp::kMaxRcpCameras);
+
+    ImGui::SameLine(0.0f, 12.0f);
+    ImGui::TextDisabled("%s", rcpSnap.wifiScanStatus.c_str());
+
     ImGui::Separator();
 
     const ImGuiTableFlags tableFlags =
@@ -360,7 +384,7 @@ void UIController::renderRcpConfigModal(
     };
 
     if (ImGui::BeginTable("RcpConfigTable", 7, tableFlags)) {
-        ImGui::TableSetupColumn("Emplacement", ImGuiTableColumnFlags_WidthFixed, 84.0f);
+        ImGui::TableSetupColumn("Emplacement", ImGuiTableColumnFlags_WidthFixed, 92.0f);
         ImGui::TableSetupColumn("Nom personnalise", ImGuiTableColumnFlags_WidthStretch, 1.1f);
         ImGui::TableSetupColumn("SSID Wi-Fi (DIRECT-...)", ImGuiTableColumnFlags_WidthStretch, 1.7f);
         ImGui::TableSetupColumn("Mot de passe Wi-Fi", ImGuiTableColumnFlags_WidthStretch, 1.2f);
@@ -378,7 +402,18 @@ void UIController::renderRcpConfigModal(
             ImGui::PushID(i);
 
             ImGui::TableSetColumnIndex(0);
-            ImGui::Text("CAM %d", i + 1);
+            const bool isTarget = (rcpScanTargetSlot_ == i);
+            if (isTarget) {
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.48f, 0.65f, 1.0f));
+            }
+            char camTargetLabel[32]{};
+            std::snprintf(camTargetLabel, sizeof(camTargetLabel), isTarget ? "> CAM %d" : "  CAM %d", i + 1);
+            if (ImGui::Button(camTargetLabel, ImVec2(-1.0f, 0.0f))) {
+                rcpScanTargetSlot_ = i;
+            }
+            if (isTarget) {
+                ImGui::PopStyleColor();
+            }
 
             ImGui::TableSetColumnIndex(1);
             ImGui::SetNextItemWidth(-1.0f);
@@ -416,6 +451,47 @@ void UIController::renderRcpConfigModal(
         }
         ImGui::EndTable();
     }
+
+    ImGui::Spacing();
+    ImGui::TextColored(
+        ImVec4(0.24f, 0.78f, 0.96f, 1.0f),
+        "Reseaux Wi-Fi detectes (cliquez un SSID pour remplir CAM %d : %s)",
+        rcpScanTargetSlot_ + 1,
+        rcpEditBuffers_[static_cast<size_t>(rcpScanTargetSlot_)].name
+    );
+
+    ImGui::BeginChild("WifiScanResultsList", ImVec2(-1.0f, 138.0f), ImGuiChildFlags_Borders);
+    if (rcpSnap.scannedNetworks.empty()) {
+        ImGui::TextDisabled("Aucun reseau liste pour le moment. Cliquez sur 'Scanner Wi-Fi' ci-dessus.");
+    } else {
+        for (size_t n = 0; n < rcpSnap.scannedNetworks.size(); ++n) {
+            const auto& net = rcpSnap.scannedNetworks[n];
+            char rowLabel[224]{};
+            std::snprintf(
+                rowLabel,
+                sizeof(rowLabel),
+                "%s  %-34s  (%3d%%)%s##wifi_net_%zu",
+                net.isDirect ? "[DIRECT]" : "[WI-FI] ",
+                net.ssid.c_str(),
+                net.signalQuality,
+                net.isConnected ? "  [CONNECTE]" : "",
+                n
+            );
+
+            if (net.isDirect) {
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.32f, 0.90f, 1.0f, 1.0f));
+            }
+            const bool selected = (std::string(rcpEditBuffers_[static_cast<size_t>(rcpScanTargetSlot_)].ssid) == net.ssid);
+            if (ImGui::Selectable(rowLabel, selected)) {
+                auto& targetBuf = rcpEditBuffers_[static_cast<size_t>(rcpScanTargetSlot_)];
+                std::snprintf(targetBuf.ssid, sizeof(targetBuf.ssid), "%s", net.ssid.c_str());
+            }
+            if (net.isDirect) {
+                ImGui::PopStyleColor();
+            }
+        }
+    }
+    ImGui::EndChild();
 
     ImGui::Spacing();
     if (ImGui::Button("Sauvegarder & Fermer", ImVec2(190.0f, 32.0f))) {

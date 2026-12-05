@@ -133,7 +133,26 @@ int runSelfTests() {
         std::filesystem::remove(testCfg, ec);
     }
 
-    std::printf("SELF-TEST PASSED (LiveviewParser + ZoomInterpolator + BleProtocol + Rcp6CamConfig)\n");
+    // 5. Test tri & dedoublonnage Wi-Fi scan (DIRECT-* en tete)
+    {
+        std::vector<network::ScannedWifiNetwork> nets = {
+            {"StudioWifi", 95, false, true, true},
+            {"DIRECT-SonyA7R3", 60, false, true, false},
+            {"DIRECT-SonyA7R3", 78, false, true, false},
+            {"OfficeNet", 88, false, true, false}
+        };
+        network::WindowsWifiSwitcher::sortAndDeduplicateNetworks(nets);
+        if (nets.size() != 3 ||
+            nets[0].ssid != "DIRECT-SonyA7R3" ||
+            !nets[0].isDirect ||
+            nets[0].signalQuality != 78 ||
+            nets[1].ssid != "StudioWifi") {
+            std::fprintf(stderr, "SELF-TEST FAILED: tri/dedoublonnage scan Wi-Fi incorrect.\n");
+            return 1;
+        }
+    }
+
+    std::printf("SELF-TEST PASSED (LiveviewParser + ZoomInterpolator + BleProtocol + Rcp6CamConfig + WifiScanSort)\n");
     return 0;
 }
 

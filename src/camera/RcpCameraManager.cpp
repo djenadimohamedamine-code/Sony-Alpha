@@ -170,15 +170,51 @@ void RcpCameraManager::shutdown() {
     switchGeneration_.fetch_add(1, std::memory_order_release);
     {
         std::lock_guard<std::mutex> lock(workerMutex_);
-        if (!workerThread_.joinable()) {
-            return;
-        }
         hasPendingSwitch_ = false;
     }
     workerCv_.notify_all();
     if (workerThread_.joinable()) {
         workerThread_.join();
     }
+
+    std::lock_guard<std::mutex> scanLock(scanThreadMutex_);
+    if (scanThread_.joinable()) {
+        scanThread_.join();
+    }
+}
+
+void RcpCameraManager::startWifiScan() {
+    if (stopRequested_.load(std::memory_order_acquire)) {
+        return;
+    }
+    if (scanInProgress_.exchange(true, std::memory_order_acq_rel)) {
+        return;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(dataMutex_);
+        wifiScanStatus_ = "Scan Wi-Fi Windows en cours (WlanScan)...";
+    }
+
+    std::lock_guard<std::mutex> scanLock(scanThreadMutex_);
+    if (scanThread_.joinable()) {
+        scanThread_.join();
+    }
+
+    scanThread_ = std::thread([this]() {
+        const auto scanRes = network::WindowsWifiSwitcher::scanAvailableNetworks();
+        {
+            std::lock_guard<std::mutex> lock(dataMutex_);
+            wifiScanStatus_ = scanRes.statusMessage;
+            if (scanRes.ok) {
+                scannedNetworks_ = scanRes.networks;
+            }
+        }
+        if (controller_ != nullptr) {
+            controller_->logExternal("[RCP Wi-Fi] " + scanRes.statusMessage);
+        }
+        scanInProgress_.store(false, std::memory_order_release);
+    });
 }
 
 bool RcpCameraManager::saveConfig() {
@@ -282,6 +318,7 @@ void RcpCameraManager::switchToSlot(int slotIndex, bool autoSimFallback) {
 
 RcpStatusSnapshot RcpCameraManager::getSnapshot() const {
     RcpStatusSnapshot snap;
+    snap.isScanningWifi = scanInProgress_.load(std::memory_order_acquire);
     {
         std::lock_guard<std::mutex> lock(dataMutex_);
         snap.activeSlot = activeSlot_;
@@ -289,6 +326,8 @@ RcpStatusSnapshot RcpCameraManager::getSnapshot() const {
         snap.isSwitching = isSwitching_;
         snap.statusBanner = statusBanner_;
         snap.configFilePath = configPath_.string();
+        snap.wifiScanStatus = wifiScanStatus_;
+        snap.scannedNetworks = scannedNetworks_;
         snap.slots = slots_;
         snap.runtime = runtime_;
     }

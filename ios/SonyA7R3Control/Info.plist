@@ -65,6 +65,10 @@
 		<true/>
 	</dict>
 
+	<!-- Autorisation Camera pour scanner le QR Code Wi-Fi des boitiers Sony Alpha -->
+	<key>NSCameraUsageDescription</key>
+	<string>MIMO_ALPHA utilise la camera de l'iPhone pour scanner le QR Code Wi-Fi affiche par votre Sony Alpha 7R III et remplir automatiquement le SSID et le mot de passe.</string>
+
 	<!-- Autorisations Pellicule Photos pour l'enregistrement NDI MP4 (AVAssetWriter) -->
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>MIMO_ALPHA sauvegarde les enregistrements video NDI (MP4) dans votre Pellicule Photos.</string>

@@ -88,6 +88,7 @@ private:
     // Edition configuration RCP 6 Cameras
     bool openConfigModalRequested_ = false;
     bool showRcpPasswords_ = false;
+    int rcpScanTargetSlot_ = 0;
     std::array<EditableSlotBuffers, rcp::kMaxRcpCameras> rcpEditBuffers_{};
 
     // Etat boutons maintenus Zoom Camera (Clean HDMI)

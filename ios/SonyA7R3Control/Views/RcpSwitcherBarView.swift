@@ -160,6 +160,10 @@ struct RcpSwitcherBarView: View {
     }
 }
 
+private struct QrScanTarget: Identifiable {
+    let id: Int
+}
+
 private struct RcpConfigSheetView: View {
     @ObservedObject var rcpManager: RcpCameraManager
     let autoSimFallback: Bool
@@ -167,6 +171,7 @@ private struct RcpConfigSheetView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var editableSlots: [RcpCameraSlot] = RcpCameraSlot.makeDefaultSlots()
     @State private var showPasswords: Bool = false
+    @State private var qrScanTarget: QrScanTarget?
 
     var body: some View {
         NavigationStack {
@@ -182,11 +187,29 @@ private struct RcpConfigSheetView: View {
 
                     ForEach(0..<editableSlots.count, id: \.self) { idx in
                         VStack(alignment: .leading, spacing: 8) {
-                            HStack {
+                            HStack(spacing: 8) {
                                 Text("CAM \(idx + 1)")
                                     .font(.caption.bold().monospaced())
                                     .foregroundColor(BroadcastTheme.accentCyan)
                                 Spacer()
+                                Button {
+                                    qrScanTarget = QrScanTarget(id: idx)
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "qrcode.viewfinder")
+                                            .font(.system(size: 11, weight: .semibold))
+                                        Text("Scanner QR")
+                                    }
+                                    .font(.caption2.bold().monospaced())
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 5)
+                                    .background(BroadcastTheme.accentCyan.opacity(0.22))
+                                    .foregroundColor(BroadcastTheme.accentCyan)
+                                    .cornerRadius(5)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+
                                 Button("Activer") {
                                     rcpManager.updateSlots(editableSlots)
                                     rcpManager.switchToSlot(idx, autoSimFallback: autoSimFallback)
@@ -283,6 +306,19 @@ private struct RcpConfigSheetView: View {
         .preferredColorScheme(.dark)
         .onAppear {
             editableSlots = rcpManager.slots
+        }
+        .sheet(item: $qrScanTarget) { target in
+            if target.id >= 0, target.id < editableSlots.count {
+                QrScannerSheetView(
+                    slotNumber: target.id + 1,
+                    customName: editableSlots[target.id].customName
+                ) { creds in
+                    editableSlots[target.id].ssid = creds.ssid
+                    if !creds.password.isEmpty {
+                        editableSlots[target.id].password = creds.password
+                    }
+                }
+            }
         }
     }
 }

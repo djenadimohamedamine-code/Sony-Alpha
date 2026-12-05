@@ -2,8 +2,23 @@
 
 #include <functional>
 #include <string>
+#include <vector>
 
 namespace network {
+
+struct ScannedWifiNetwork {
+    std::string ssid;
+    int signalQuality = 0; // 0..100
+    bool isDirect = false; // true si prefixe DIRECT- (Sony Alpha)
+    bool isSecured = true;
+    bool isConnected = false;
+};
+
+struct WifiScanResult {
+    bool ok = false;
+    std::string statusMessage;
+    std::vector<ScannedWifiNetwork> networks;
+};
 
 struct WifiSwitchResult {
     bool ok = false;
@@ -12,14 +27,29 @@ struct WifiSwitchResult {
 };
 
 /**
- * @brief Bascule uniquement l'adaptateur Wi-Fi Windows via WLAN Native API
- *        (WlanOpenHandle / WlanSetProfile / WlanConnect) sans toucher aux
- *        interfaces Ethernet du PC.
+ * @brief Bascule et scanne uniquement l'adaptateur Wi-Fi Windows via WLAN Native API
+ *        (WlanOpenHandle / WlanScan / WlanGetAvailableNetworkList / WlanSetProfile / WlanConnect)
+ *        sans toucher aux interfaces Ethernet du PC.
  */
 class WindowsWifiSwitcher {
 public:
     using CancelCheck = std::function<bool()>;
     using ProgressCallback = std::function<void(const std::string&)>;
+
+    /**
+     * @brief Indique si le SSID commence par "DIRECT-" (insensible a la casse).
+     */
+    static bool isDirectSsid(const std::string& ssid);
+
+    /**
+     * @brief Dedoublonne les SSID et place les reseaux DIRECT-* en haut de la liste.
+     */
+    static void sortAndDeduplicateNetworks(std::vector<ScannedWifiNetwork>& networks);
+
+    /**
+     * @brief Declenche WlanScan puis lit WlanGetAvailableNetworkList sur la carte Wi-Fi Windows.
+     */
+    static WifiScanResult scanAvailableNetworks();
 
     /**
      * @brief Retourne le SSID actuellement associe sur la premiere carte Wi-Fi active,

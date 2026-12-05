@@ -8,6 +8,7 @@
 #endif
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstring>
 #include <thread>
@@ -226,6 +227,133 @@ std::string WindowsWifiSwitcher::escapeXml(const std::string& input) {
         }
     }
     return out;
+}
+
+bool WindowsWifiSwitcher::isDirectSsid(const std::string& ssid) {
+    constexpr const char* kPrefix = "DIRECT-";
+    constexpr size_t kLen = 7;
+    if (ssid.size() < kLen) {
+        return false;
+    }
+    for (size_t i = 0; i < kLen; ++i) {
+        const unsigned char a = static_cast<unsigned char>(ssid[i]);
+        const unsigned char b = static_cast<unsigned char>(kPrefix[i]);
+        if (std::toupper(a) != std::toupper(b)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void WindowsWifiSwitcher::sortAndDeduplicateNetworks(std::vector<ScannedWifiNetwork>& networks) {
+    std::vector<ScannedWifiNetwork> uniqueList;
+    uniqueList.reserve(networks.size());
+
+    for (auto& net : networks) {
+        if (net.ssid.empty()) {
+            continue;
+        }
+        net.isDirect = isDirectSsid(net.ssid);
+        auto it = std::find_if(uniqueList.begin(), uniqueList.end(), [&](const ScannedWifiNetwork& existing) {
+            return existing.ssid == net.ssid;
+        });
+        if (it == uniqueList.end()) {
+            uniqueList.push_back(std::move(net));
+        } else {
+            it->signalQuality = std::max(it->signalQuality, net.signalQuality);
+            it->isConnected = it->isConnected || net.isConnected;
+            it->isSecured = it->isSecured || net.isSecured;
+        }
+    }
+
+    std::sort(uniqueList.begin(), uniqueList.end(), [](const ScannedWifiNetwork& a, const ScannedWifiNetwork& b) {
+        if (a.isDirect != b.isDirect) {
+            return a.isDirect;
+        }
+        if (a.isConnected != b.isConnected) {
+            return a.isConnected;
+        }
+        if (a.signalQuality != b.signalQuality) {
+            return a.signalQuality > b.signalQuality;
+        }
+        return a.ssid < b.ssid;
+    });
+
+    networks = std::move(uniqueList);
+}
+
+WifiScanResult WindowsWifiSwitcher::scanAvailableNetworks() {
+    WifiScanResult result;
+
+#ifndef _WIN32
+    result.statusMessage = "Scan Wi-Fi natif disponible uniquement sous Windows.";
+    return result;
+#else
+    DWORD negotiatedVersion = 0;
+    WlanClientHandleGuard client;
+    const DWORD openRc = WlanOpenHandle(2, nullptr, &negotiatedVersion, &client.handle);
+    if (openRc != ERROR_SUCCESS || client.handle == nullptr) {
+        result.statusMessage = "WlanOpenHandle echoue (code " + std::to_string(openRc) + ").";
+        return result;
+    }
+
+    GUID ifaceGuid{};
+    std::string ifaceErr;
+    if (!selectWifiInterface(client.handle, ifaceGuid, ifaceErr)) {
+        result.statusMessage = ifaceErr;
+        return result;
+    }
+
+    // Declenche un balayage 802.11 et laisse un bref delai pour recevoir les balises DIRECT-*
+    WlanScan(client.handle, &ifaceGuid, nullptr, nullptr, nullptr);
+    std::this_thread::sleep_for(std::chrono::milliseconds(900));
+
+    PWLAN_AVAILABLE_NETWORK_LIST rawList = nullptr;
+    const DWORD listRc = WlanGetAvailableNetworkList(
+        client.handle,
+        &ifaceGuid,
+        0,
+        nullptr,
+        &rawList
+    );
+    WlanMemoryGuard<WLAN_AVAILABLE_NETWORK_LIST> listGuard{rawList};
+
+    if (listRc != ERROR_SUCCESS || rawList == nullptr) {
+        result.statusMessage = "WlanGetAvailableNetworkList echoue (code " + std::to_string(listRc) + ").";
+        return result;
+    }
+
+    for (DWORD i = 0; i < rawList->dwNumberOfItems; ++i) {
+        const WLAN_AVAILABLE_NETWORK& item = rawList->Network[i];
+        const ULONG len = item.dot11Ssid.uSSIDLength;
+        if (len == 0 || len > DOT11_SSID_MAX_LENGTH) {
+            continue;
+        }
+
+        ScannedWifiNetwork entry;
+        entry.ssid.assign(reinterpret_cast<const char*>(item.dot11Ssid.ucSSID), static_cast<size_t>(len));
+        entry.signalQuality = static_cast<int>(std::clamp<ULONG>(item.wlanSignalQuality, 0u, 100u));
+        entry.isDirect = isDirectSsid(entry.ssid);
+        entry.isSecured = (item.bSecurityEnabled != FALSE);
+        entry.isConnected = ((item.dwFlags & WLAN_AVAILABLE_NETWORK_CONNECTED) != 0);
+        result.networks.push_back(std::move(entry));
+    }
+
+    sortAndDeduplicateNetworks(result.networks);
+
+    size_t directCount = 0;
+    for (const auto& n : result.networks) {
+        if (n.isDirect) {
+            ++directCount;
+        }
+    }
+
+    result.ok = true;
+    result.statusMessage =
+        std::to_string(result.networks.size()) + " reseau(x) Wi-Fi detecte(s) (" +
+        std::to_string(directCount) + " DIRECT-*).";
+    return result;
+#endif
 }
 
 std::string WindowsWifiSwitcher::getCurrentConnectedSsid() {
