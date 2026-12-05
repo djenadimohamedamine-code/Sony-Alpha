@@ -98,8 +98,10 @@ find_package(OpenGL REQUIRED)
 add_executable(SonyA7R3_Control
     src/main.cpp
     src/camera/LiveviewParser.cpp
+    src/camera/RcpCameraManager.cpp
     src/camera/SonyBleController.cpp
     src/camera/SonyWifiController.cpp
+    src/network/WindowsWifiSwitcher.cpp
     src/video/VideoEngine.cpp
     src/ui/UIController.cpp
 )
@@ -127,6 +129,7 @@ if(WIN32)
     target_link_libraries(SonyA7R3_Control PRIVATE
         ws2_32
         gdi32
+        wlanapi
     )
 endif()
 

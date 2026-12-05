@@ -206,6 +206,11 @@ public:
      */
     LiveviewParser& getLiveviewParser() noexcept { return liveviewParser_; }
 
+    /**
+     * @brief Ajoute une entree informative au journal (ex: module RCP Wi-Fi).
+     */
+    void logExternal(const std::string& entry);
+
 private:
     // Connexion / sessions reseau
     void connectWorker(std::string ipAddress, int port, bool autoSimFallback, bool runSsdpFirst);

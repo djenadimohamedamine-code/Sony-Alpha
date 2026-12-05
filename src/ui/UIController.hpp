@@ -1,7 +1,11 @@
 #pragma once
 
+#include "camera/RcpCameraManager.hpp"
 #include "camera/SonyWifiController.hpp"
 #include "video/VideoEngine.hpp"
+
+#include <array>
+#include <string>
 
 struct GLFWwindow;
 struct ImDrawList;
@@ -13,11 +17,11 @@ namespace ui {
  * @brief Interface Console Broadcast Dark (Dear ImGui) pour piloter la Sony a7R III.
  *
  * Regroupe :
+ *  - Une barre RCP 6 Cameras (CAM 1..CAM 6 + Config 6 Cameras) avec basculement Wi-Fi auto.
  *  - Le viewport principal 16:9 avec guides broadcast (Safe Action 90%, Safe Title 80%,
  *    regle des tiers, croix centrale), Touch AF cliquable, pivot zoom numerique et barre CIZ 0-100%.
- *  - Le panneau de controle lateral : connexion Wi-Fi / SSDP / Simulation, controle zoom camera
- *    (maintenu, 1shot, automate fluide), zoom numerique OpenGL (courbes Bezier & presets),
- *    exposition (ISO, ouverture, vitesse) et declencheur REC.
+ *  - Le panneau de controle lateral : exposition immediate (Diaph, ISO, Shutter, REC),
+ *    connexion Wi-Fi / SSDP / Simulation, controle zoom camera BLE RMT-P1BT et zoom OpenGL.
  */
 class UIController {
 public:
@@ -29,7 +33,8 @@ public:
     void render(
         GLFWwindow* window,
         sony::SonyWifiController& camera,
-        video::VideoEngine& videoEngine
+        video::VideoEngine& videoEngine,
+        rcp::RcpCameraManager& rcpManager
     );
 
 private:
@@ -38,11 +43,22 @@ private:
         DigitalZoomPivot
     };
 
-    void renderTopStatusBar(const sony::CameraState& state);
+    struct EditableSlotBuffers {
+        char name[64]{};
+        char ssid[96]{};
+        char password[96]{};
+        char ip[64]{};
+        int port = 8080;
+    };
+
+    void renderTopStatusBar(const sony::CameraState& state, const rcp::RcpStatusSnapshot& rcpSnap);
+    void renderRcpSwitcherBar(rcp::RcpCameraManager& rcpManager, const rcp::RcpStatusSnapshot& rcpSnap);
+    void renderRcpConfigModal(rcp::RcpCameraManager& rcpManager, const rcp::RcpStatusSnapshot& rcpSnap);
     void renderViewportPanel(
         sony::SonyWifiController& camera,
         video::VideoEngine& videoEngine,
         const sony::CameraState& state,
+        const rcp::RcpStatusSnapshot& rcpSnap,
         float width,
         float height
     );
@@ -51,12 +67,14 @@ private:
         const ImVec2& imgMin,
         const ImVec2& imgMax,
         const sony::CameraState& state,
-        const video::VideoEngine& videoEngine
+        const video::VideoEngine& videoEngine,
+        const rcp::RcpStatusSnapshot& rcpSnap
     ) const;
     void renderControlSidebar(
         sony::SonyWifiController& camera,
         video::VideoEngine& videoEngine,
         const sony::CameraState& state,
+        const rcp::RcpStatusSnapshot& rcpSnap,
         float width,
         float height
     );
@@ -64,7 +82,13 @@ private:
     // Parametres de connexion UI
     char ipBuffer_[64] = "192.168.122.1";
     int portInput_ = 8080;
+    std::string lastSyncedCameraIp_ = "192.168.122.1";
     bool autoSimFallback_ = true;
+
+    // Edition configuration RCP 6 Cameras
+    bool openConfigModalRequested_ = false;
+    bool showRcpPasswords_ = false;
+    std::array<EditableSlotBuffers, rcp::kMaxRcpCameras> rcpEditBuffers_{};
 
     // Etat boutons maintenus Zoom Camera (Clean HDMI)
     bool holdingZoomIn_ = false;

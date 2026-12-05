@@ -105,10 +105,20 @@ void UIController::applyBroadcastTheme() {
 void UIController::render(
     GLFWwindow* window,
     sony::SonyWifiController& camera,
-    video::VideoEngine& videoEngine
+    video::VideoEngine& videoEngine,
+    rcp::RcpCameraManager& rcpManager
 ) {
     (void)window;
     const sony::CameraState state = camera.getSnapshot();
+    const rcp::RcpStatusSnapshot rcpSnap = rcpManager.getSnapshot();
+
+    if (!state.cameraIp.empty() && state.cameraIp != lastSyncedCameraIp_) {
+        lastSyncedCameraIp_ = state.cameraIp;
+        std::snprintf(ipBuffer_, sizeof(ipBuffer_), "%s", state.cameraIp.c_str());
+        if (state.cameraPort > 0) {
+            portInput_ = state.cameraPort;
+        }
+    }
 
     const ImGuiViewport* mainVp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(mainVp->WorkPos);
@@ -124,21 +134,26 @@ void UIController::render(
 
     ImGui::Begin("BroadcastConsoleRoot", nullptr, rootFlags);
 
-    renderTopStatusBar(state);
+    renderTopStatusBar(state, rcpSnap);
     ImGui::Separator();
+    renderRcpSwitcherBar(rcpManager, rcpSnap);
+    renderRcpConfigModal(rcpManager, rcpSnap);
 
     const ImVec2 avail = ImGui::GetContentRegionAvail();
     const float sidebarWidth = std::clamp(avail.x * 0.30f, 360.0f, 450.0f);
     const float viewportWidth = std::max(320.0f, avail.x - sidebarWidth - 8.0f);
 
-    renderViewportPanel(camera, videoEngine, state, viewportWidth, avail.y);
+    renderViewportPanel(camera, videoEngine, state, rcpSnap, viewportWidth, avail.y);
     ImGui::SameLine();
-    renderControlSidebar(camera, videoEngine, state, sidebarWidth, avail.y);
+    renderControlSidebar(camera, videoEngine, state, rcpSnap, sidebarWidth, avail.y);
 
     ImGui::End();
 }
 
-void UIController::renderTopStatusBar(const sony::CameraState& state) {
+void UIController::renderTopStatusBar(
+    const sony::CameraState& state,
+    const rcp::RcpStatusSnapshot& rcpSnap
+) {
     ImGui::BeginGroup();
 
     // Voyant d'etat connexion
@@ -164,7 +179,16 @@ void UIController::renderTopStatusBar(const sony::CameraState& state) {
     }
 
     ImGui::TextColored(ImVec4(0.85f, 0.90f, 0.98f, 1.0f), "MIMO_ALPHA | SONY ILCE-7RM3 | 1080P CLEAN HDMI");
-    ImGui::SameLine(0.0f, 20.0f);
+    ImGui::SameLine(0.0f, 16.0f);
+    if (rcpSnap.isSwitching && rcpSnap.switchingSlot >= 0 && rcpSnap.switchingSlot < rcp::kMaxRcpCameras) {
+        const auto& swSlot = rcpSnap.slots[static_cast<size_t>(rcpSnap.switchingSlot)];
+        ImGui::TextColored(ImVec4(0.95f, 0.80f, 0.22f, 1.0f), "[SWITCH -> %s]", swSlot.customName.c_str());
+        ImGui::SameLine(0.0f, 14.0f);
+    } else if (rcpSnap.activeSlot >= 0 && rcpSnap.activeSlot < rcp::kMaxRcpCameras) {
+        const auto& actSlot = rcpSnap.slots[static_cast<size_t>(rcpSnap.activeSlot)];
+        ImGui::TextColored(ImVec4(0.29f, 0.82f, 0.98f, 1.0f), "[%s]", actSlot.customName.c_str());
+        ImGui::SameLine(0.0f, 14.0f);
+    }
     ImGui::TextColored(badgeColor, "[%s]", badgeText);
     ImGui::SameLine(0.0f, 14.0f);
     ImGui::TextDisabled("%s", state.statusText.c_str());
@@ -194,10 +218,223 @@ void UIController::renderTopStatusBar(const sony::CameraState& state) {
     ImGui::EndGroup();
 }
 
+void UIController::renderRcpSwitcherBar(
+    rcp::RcpCameraManager& rcpManager,
+    const rcp::RcpStatusSnapshot& rcpSnap
+) {
+    ImGui::BeginChild("RcpSwitcherBar", ImVec2(0.0f, 66.0f), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar);
+
+    // Ligne superieure : statut RCP + bouton Config 6 Cameras
+    ImGui::TextColored(ImVec4(0.24f, 0.78f, 0.96f, 1.0f), "RCP 6 CAMERAS (WI-FI AUTO-SWITCH)");
+    ImGui::SameLine(0.0f, 16.0f);
+    ImGui::TextDisabled("%s", rcpSnap.statusBanner.c_str());
+
+    const float configBtnW = 148.0f;
+    const float prevItemRight = ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x;
+    const float rightPosX = std::max(prevItemRight + 12.0f, ImGui::GetContentRegionAvail().x - configBtnW + 8.0f);
+    ImGui::SameLine(rightPosX);
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.18f, 0.30f, 0.46f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.25f, 0.41f, 0.62f, 1.0f));
+    if (ImGui::Button("Config 6 Cameras", ImVec2(configBtnW, 22.0f))) {
+        for (int i = 0; i < rcp::kMaxRcpCameras; ++i) {
+            const auto& slot = rcpSnap.slots[static_cast<size_t>(i)];
+            auto& buf = rcpEditBuffers_[static_cast<size_t>(i)];
+            std::snprintf(buf.name, sizeof(buf.name), "%s", slot.customName.c_str());
+            std::snprintf(buf.ssid, sizeof(buf.ssid), "%s", slot.ssid.c_str());
+            std::snprintf(buf.password, sizeof(buf.password), "%s", slot.password.c_str());
+            std::snprintf(buf.ip, sizeof(buf.ip), "%s", slot.ipAddress.c_str());
+            buf.port = slot.port;
+        }
+        openConfigModalRequested_ = true;
+    }
+    ImGui::PopStyleColor(2);
+
+    // Ligne inferieure : 6 boutons CAM 1 .. CAM 6 avec voyant d'etat
+    const float availW = std::max(300.0f, ImGui::GetContentRegionAvail().x);
+    const float spacing = ImGui::GetStyle().ItemSpacing.x;
+    const float camBtnW = (availW - spacing * static_cast<float>(rcp::kMaxRcpCameras - 1)) /
+                          static_cast<float>(rcp::kMaxRcpCameras);
+
+    for (int i = 0; i < rcp::kMaxRcpCameras; ++i) {
+        const size_t idx = static_cast<size_t>(i);
+        const auto& slot = rcpSnap.slots[idx];
+        const auto& rt = rcpSnap.runtime[idx];
+
+        ImVec4 btnCol(0.14f, 0.18f, 0.24f, 1.0f);
+        ImVec4 btnHover(0.22f, 0.28f, 0.38f, 1.0f);
+        const char* tag = "HORS LIGNE";
+
+        switch (rt.state) {
+            case rcp::RcpSlotState::Active:
+                btnCol = ImVec4(0.12f, 0.52f, 0.26f, 1.0f);
+                btnHover = ImVec4(0.16f, 0.65f, 0.34f, 1.0f);
+                tag = "ACTIVE";
+                break;
+            case rcp::RcpSlotState::Connecting:
+                btnCol = ImVec4(0.68f, 0.50f, 0.12f, 1.0f);
+                btnHover = ImVec4(0.82f, 0.62f, 0.18f, 1.0f);
+                tag = "CONN...";
+                break;
+            case rcp::RcpSlotState::Error:
+                btnCol = ImVec4(0.55f, 0.15f, 0.15f, 1.0f);
+                btnHover = ImVec4(0.72f, 0.22f, 0.22f, 1.0f);
+                tag = "ERREUR";
+                break;
+            case rcp::RcpSlotState::Unconfigured:
+                btnCol = ImVec4(0.11f, 0.13f, 0.17f, 1.0f);
+                btnHover = ImVec4(0.18f, 0.22f, 0.28f, 1.0f);
+                tag = "NON CONF";
+                break;
+            case rcp::RcpSlotState::Offline:
+                break;
+        }
+
+        char btnLabel[128]{};
+        std::snprintf(btnLabel, sizeof(btnLabel), "%s [%s]##rcp_cam_%d", slot.customName.c_str(), tag, i);
+
+        ImGui::PushStyleColor(ImGuiCol_Button, btnCol);
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, btnHover);
+        if (ImGui::Button(btnLabel, ImVec2(camBtnW, 26.0f))) {
+            rcpManager.switchToSlot(i, autoSimFallback_);
+        }
+        ImGui::PopStyleColor(2);
+
+        if (ImGui::IsItemHovered()) {
+            ImGui::BeginTooltip();
+            ImGui::Text("CAM %d : %s", slot.slotNumber, slot.customName.c_str());
+            ImGui::Text("SSID : %s", slot.ssid.empty() ? "(non configure)" : slot.ssid.c_str());
+            ImGui::Text("Cible : %s:%d", slot.ipAddress.c_str(), slot.port);
+            ImGui::Text("Etat : %s", rt.detail.c_str());
+            ImGui::EndTooltip();
+        }
+
+        if (i + 1 < rcp::kMaxRcpCameras) {
+            ImGui::SameLine();
+        }
+    }
+
+    ImGui::EndChild();
+}
+
+void UIController::renderRcpConfigModal(
+    rcp::RcpCameraManager& rcpManager,
+    const rcp::RcpStatusSnapshot& rcpSnap
+) {
+    constexpr const char* kModalId = "Config 6 Cameras (Wi-Fi Auto-Switch)";
+    if (openConfigModalRequested_) {
+        openConfigModalRequested_ = false;
+        ImGui::OpenPopup(kModalId);
+    }
+
+    const ImVec2 center = ImGui::GetMainViewport()->GetCenter();
+    ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(920.0f, 430.0f), ImGuiCond_Appearing);
+
+    if (!ImGui::BeginPopupModal(kModalId, nullptr, ImGuiWindowFlags_NoResize)) {
+        return;
+    }
+
+    ImGui::TextDisabled("Fichier sauvegarde : %s", rcpSnap.configFilePath.c_str());
+    ImGui::SameLine(0.0f, 20.0f);
+    ImGui::Checkbox("Afficher mots de passe", &showRcpPasswords_);
+    ImGui::Separator();
+
+    const ImGuiTableFlags tableFlags =
+        ImGuiTableFlags_Borders |
+        ImGuiTableFlags_RowBg |
+        ImGuiTableFlags_SizingStretchProp;
+
+    auto applyBuffersToManager = [this, &rcpManager]() {
+        std::array<rcp::RcpCameraSlot, rcp::kMaxRcpCameras> updated;
+        for (int k = 0; k < rcp::kMaxRcpCameras; ++k) {
+            const size_t idx = static_cast<size_t>(k);
+            const auto& b = rcpEditBuffers_[idx];
+            updated[idx].slotNumber = k + 1;
+            updated[idx].customName = b.name;
+            updated[idx].ssid = b.ssid;
+            updated[idx].password = b.password;
+            updated[idx].ipAddress = b.ip;
+            updated[idx].port = std::clamp(b.port, 1, 65535);
+        }
+        rcpManager.updateSlots(updated);
+    };
+
+    if (ImGui::BeginTable("RcpConfigTable", 7, tableFlags)) {
+        ImGui::TableSetupColumn("Emplacement", ImGuiTableColumnFlags_WidthFixed, 84.0f);
+        ImGui::TableSetupColumn("Nom personnalise", ImGuiTableColumnFlags_WidthStretch, 1.1f);
+        ImGui::TableSetupColumn("SSID Wi-Fi (DIRECT-...)", ImGuiTableColumnFlags_WidthStretch, 1.7f);
+        ImGui::TableSetupColumn("Mot de passe Wi-Fi", ImGuiTableColumnFlags_WidthStretch, 1.2f);
+        ImGui::TableSetupColumn("IP Camera", ImGuiTableColumnFlags_WidthFixed, 120.0f);
+        ImGui::TableSetupColumn("Port", ImGuiTableColumnFlags_WidthFixed, 68.0f);
+        ImGui::TableSetupColumn("Test", ImGuiTableColumnFlags_WidthFixed, 82.0f);
+        ImGui::TableHeadersRow();
+
+        const ImGuiInputTextFlags passFlags =
+            showRcpPasswords_ ? ImGuiInputTextFlags_None : ImGuiInputTextFlags_Password;
+
+        for (int i = 0; i < rcp::kMaxRcpCameras; ++i) {
+            auto& buf = rcpEditBuffers_[static_cast<size_t>(i)];
+            ImGui::TableNextRow();
+            ImGui::PushID(i);
+
+            ImGui::TableSetColumnIndex(0);
+            ImGui::Text("CAM %d", i + 1);
+
+            ImGui::TableSetColumnIndex(1);
+            ImGui::SetNextItemWidth(-1.0f);
+            ImGui::InputText("##name", buf.name, sizeof(buf.name));
+
+            ImGui::TableSetColumnIndex(2);
+            ImGui::SetNextItemWidth(-1.0f);
+            ImGui::InputTextWithHint("##ssid", "DIRECT-xxxx:ILCE-7RM3", buf.ssid, sizeof(buf.ssid));
+
+            ImGui::TableSetColumnIndex(3);
+            ImGui::SetNextItemWidth(-1.0f);
+            ImGui::InputText("##pwd", buf.password, sizeof(buf.password), passFlags);
+
+            ImGui::TableSetColumnIndex(4);
+            ImGui::SetNextItemWidth(-1.0f);
+            ImGui::InputText("##ip", buf.ip, sizeof(buf.ip));
+
+            ImGui::TableSetColumnIndex(5);
+            ImGui::SetNextItemWidth(-1.0f);
+            ImGui::InputInt("##port", &buf.port, 0, 0);
+            buf.port = std::clamp(buf.port, 1, 65535);
+
+            ImGui::TableSetColumnIndex(6);
+            if (ImGui::Button("Activer", ImVec2(-1.0f, 0.0f))) {
+                applyBuffersToManager();
+                rcpManager.switchToSlot(i, autoSimFallback_);
+                ImGui::PopID();
+                ImGui::CloseCurrentPopup();
+                ImGui::EndTable();
+                ImGui::EndPopup();
+                return;
+            }
+
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+
+    ImGui::Spacing();
+    if (ImGui::Button("Sauvegarder & Fermer", ImVec2(190.0f, 32.0f))) {
+        applyBuffersToManager();
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Annuler", ImVec2(120.0f, 32.0f))) {
+        ImGui::CloseCurrentPopup();
+    }
+
+    ImGui::EndPopup();
+}
+
 void UIController::renderViewportPanel(
     sony::SonyWifiController& camera,
     video::VideoEngine& videoEngine,
     const sony::CameraState& state,
+    const rcp::RcpStatusSnapshot& rcpSnap,
     float width,
     float height
 ) {
@@ -276,7 +513,7 @@ void UIController::renderViewportPanel(
         }
     }
 
-    renderBroadcastOverlays(dl, imgPos, imgMax, state, videoEngine);
+    renderBroadcastOverlays(dl, imgPos, imgMax, state, videoEngine, rcpSnap);
 
     // Pied de viewport : barre de progression Clear Image Zoom (0% a 100%)
     ImGui::SetCursorScreenPos(ImVec2(cursorStart.x, cursorStart.y + videoAreaH + 6.0f));
@@ -303,7 +540,8 @@ void UIController::renderBroadcastOverlays(
     const ImVec2& imgMin,
     const ImVec2& imgMax,
     const sony::CameraState& state,
-    const video::VideoEngine& videoEngine
+    const video::VideoEngine& videoEngine,
+    const rcp::RcpStatusSnapshot& rcpSnap
 ) const {
     const float w = imgMax.x - imgMin.x;
     const float h = imgMax.y - imgMin.y;
@@ -389,16 +627,122 @@ void UIController::renderBroadcastOverlays(
     if (state.isRecording) {
         dl->AddRect(imgMin, imgMax, colorWithAlpha(IM_COL32(235, 35, 35, 255), 220), 0.0f, 0, 3.0f);
     }
+
+    // Bandeau de progression lors du basculement Wi-Fi / SSDP RCP 6 Cameras
+    if (rcpSnap.isSwitching && !rcpSnap.statusBanner.empty()) {
+        const float bannerW = std::min(w - 24.0f, 520.0f);
+        const float bx0 = imgMin.x + (w - bannerW) * 0.5f;
+        const float by0 = imgMin.y + 12.0f;
+        dl->AddRectFilled(
+            ImVec2(bx0, by0),
+            ImVec2(bx0 + bannerW, by0 + 30.0f),
+            IM_COL32(15, 20, 28, 220),
+            6.0f
+        );
+        dl->AddRect(
+            ImVec2(bx0, by0),
+            ImVec2(bx0 + bannerW, by0 + 30.0f),
+            IM_COL32(245, 195, 55, 235),
+            6.0f,
+            0,
+            1.5f
+        );
+        dl->AddText(
+            ImVec2(bx0 + 12.0f, by0 + 7.0f),
+            IM_COL32(255, 225, 110, 255),
+            rcpSnap.statusBanner.c_str()
+        );
+    }
 }
 
 void UIController::renderControlSidebar(
     sony::SonyWifiController& camera,
     video::VideoEngine& videoEngine,
     const sony::CameraState& state,
+    const rcp::RcpStatusSnapshot& rcpSnap,
     float width,
     float height
 ) {
     ImGui::BeginChild("BroadcastSidebarPane", ImVec2(width, height), ImGuiChildFlags_Borders);
+
+    // =========================================================================
+    // 0. REGLAGES IMMEDIATS CAMERA ACTIVE : DIAPH (IRIS), ISO, SHUTTER & REC
+    // =========================================================================
+    if (ImGui::CollapsingHeader("EXPOSITION CAMERA ACTIVE (DIAPH / ISO / SHUTTER)", ImGuiTreeNodeFlags_DefaultOpen)) {
+        if (rcpSnap.activeSlot >= 0 && rcpSnap.activeSlot < rcp::kMaxRcpCameras) {
+            const auto& slot = rcpSnap.slots[static_cast<size_t>(rcpSnap.activeSlot)];
+            ImGui::TextColored(
+                ImVec4(0.24f, 0.78f, 0.96f, 1.0f),
+                "Camera active : %s (%s)",
+                slot.customName.c_str(),
+                slot.ssid.empty() ? slot.ipAddress.c_str() : slot.ssid.c_str()
+            );
+        } else {
+            ImGui::TextDisabled("Camera active : %s:%d", state.cameraIp.c_str(), state.cameraPort);
+        }
+
+        // Ouverture / Diaph (f/)
+        const std::string fDisplay = "f/" + state.currentFNumber;
+        if (ImGui::BeginCombo("Diaph (Iris)", fDisplay.c_str())) {
+            for (const auto& candidate : state.fNumberCandidates) {
+                const bool selected = (candidate == state.currentFNumber);
+                const std::string label = "f/" + candidate;
+                if (ImGui::Selectable(label.c_str(), selected)) {
+                    camera.setFNumber(candidate);
+                }
+                if (selected) ImGui::SetItemDefaultFocus();
+            }
+            ImGui::EndCombo();
+        }
+
+        // ISO
+        if (ImGui::BeginCombo("ISO", state.currentIso.c_str())) {
+            for (const auto& candidate : state.isoCandidates) {
+                const bool selected = (candidate == state.currentIso);
+                if (ImGui::Selectable(candidate.c_str(), selected)) {
+                    camera.setIsoSpeedRate(candidate);
+                }
+                if (selected) ImGui::SetItemDefaultFocus();
+            }
+            ImGui::EndCombo();
+        }
+
+        // Vitesse / Shutter
+        if (ImGui::BeginCombo("Shutter", state.currentShutterSpeed.c_str())) {
+            for (const auto& candidate : state.shutterSpeedCandidates) {
+                const bool selected = (candidate == state.currentShutterSpeed);
+                if (ImGui::Selectable(candidate.c_str(), selected)) {
+                    camera.setShutterSpeed(candidate);
+                }
+                if (selected) ImGui::SetItemDefaultFocus();
+            }
+            ImGui::EndCombo();
+        }
+
+        ImGui::Spacing();
+
+        // Gros bouton REC rouge broadcast
+        if (state.isRecording) {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.86f, 0.14f, 0.14f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.95f, 0.22f, 0.22f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.70f, 0.10f, 0.10f, 1.0f));
+            const std::string label = "■ STOP REC  (" + formatDurationHhMmSs(state.recordingElapsedSec) + ")";
+            if (ImGui::Button(label.c_str(), ImVec2(-1.0f, 40.0f))) {
+                camera.stopMovieRec();
+            }
+            ImGui::PopStyleColor(3);
+        } else {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.62f, 0.12f, 0.12f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.82f, 0.18f, 0.18f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.50f, 0.08f, 0.08f, 1.0f));
+            if (ImGui::Button("● REC (START MOVIE)", ImVec2(-1.0f, 40.0f))) {
+                camera.startMovieRec();
+            }
+            ImGui::PopStyleColor(3);
+        }
+    }
+
+    ImGui::Spacing();
 
     // =========================================================================
     // 1. CONNEXION WI-FI & TELEMETRIE
@@ -684,73 +1028,6 @@ void UIController::renderControlSidebar(
             digitalPivotX_ = 0.5f;
             digitalPivotY_ = 0.5f;
             interp.triggerReset();
-        }
-    }
-
-    ImGui::Spacing();
-
-    // =========================================================================
-    // 4. EXPOSITION & ENREGISTREMENT REC
-    // =========================================================================
-    if (ImGui::CollapsingHeader("EXPOSITION & ENREGISTREMENT", ImGuiTreeNodeFlags_DefaultOpen)) {
-        // ISO
-        if (ImGui::BeginCombo("ISO", state.currentIso.c_str())) {
-            for (const auto& candidate : state.isoCandidates) {
-                const bool selected = (candidate == state.currentIso);
-                if (ImGui::Selectable(candidate.c_str(), selected)) {
-                    camera.setIsoSpeedRate(candidate);
-                }
-                if (selected) ImGui::SetItemDefaultFocus();
-            }
-            ImGui::EndCombo();
-        }
-
-        // Ouverture (f/)
-        const std::string fDisplay = "f/" + state.currentFNumber;
-        if (ImGui::BeginCombo("Ouverture", fDisplay.c_str())) {
-            for (const auto& candidate : state.fNumberCandidates) {
-                const bool selected = (candidate == state.currentFNumber);
-                const std::string label = "f/" + candidate;
-                if (ImGui::Selectable(label.c_str(), selected)) {
-                    camera.setFNumber(candidate);
-                }
-                if (selected) ImGui::SetItemDefaultFocus();
-            }
-            ImGui::EndCombo();
-        }
-
-        // Vitesse
-        if (ImGui::BeginCombo("Vitesse", state.currentShutterSpeed.c_str())) {
-            for (const auto& candidate : state.shutterSpeedCandidates) {
-                const bool selected = (candidate == state.currentShutterSpeed);
-                if (ImGui::Selectable(candidate.c_str(), selected)) {
-                    camera.setShutterSpeed(candidate);
-                }
-                if (selected) ImGui::SetItemDefaultFocus();
-            }
-            ImGui::EndCombo();
-        }
-
-        ImGui::Spacing();
-
-        // Gros bouton REC rouge broadcast
-        if (state.isRecording) {
-            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.86f, 0.14f, 0.14f, 1.0f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.95f, 0.22f, 0.22f, 1.0f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.70f, 0.10f, 0.10f, 1.0f));
-            const std::string label = "■ STOP REC  (" + formatDurationHhMmSs(state.recordingElapsedSec) + ")";
-            if (ImGui::Button(label.c_str(), ImVec2(-1.0f, 44.0f))) {
-                camera.stopMovieRec();
-            }
-            ImGui::PopStyleColor(3);
-        } else {
-            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.62f, 0.12f, 0.12f, 1.0f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.82f, 0.18f, 0.18f, 1.0f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.50f, 0.08f, 0.08f, 1.0f));
-            if (ImGui::Button("● REC (START MOVIE)", ImVec2(-1.0f, 44.0f))) {
-                camera.startMovieRec();
-            }
-            ImGui::PopStyleColor(3);
         }
     }
 

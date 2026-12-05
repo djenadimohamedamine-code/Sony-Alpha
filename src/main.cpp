@@ -1,6 +1,8 @@
 #include "camera/LiveviewParser.hpp"
+#include "camera/RcpCameraManager.hpp"
 #include "camera/SonyBleController.hpp"
 #include "camera/SonyWifiController.hpp"
+#include "network/WindowsWifiSwitcher.hpp"
 #include "ui/UIController.hpp"
 #include "video/VideoEngine.hpp"
 
@@ -14,6 +16,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <vector>
 
 namespace {
@@ -93,7 +96,44 @@ int runSelfTests() {
         return 1;
     }
 
-    std::printf("SELF-TEST PASSED (LiveviewParser + ZoomInterpolator + BleProtocol)\n");
+    // 4. Test echappement XML Wi-Fi + persistance JSON 6 cameras RCP
+    if (network::WindowsWifiSwitcher::escapeXml("DIRECT-A&B<1>\"'") != "DIRECT-A&amp;B&lt;1&gt;&quot;&apos;") {
+        std::fprintf(stderr, "SELF-TEST FAILED: escapeXml WLAN incorrect.\n");
+        return 1;
+    }
+    {
+        std::error_code ec;
+        const std::filesystem::path testCfg =
+            std::filesystem::temp_directory_path(ec) / "sony_a7r3_rcp_selftest.json";
+        auto slots = rcp::RcpCameraManager::makeDefaultSlots();
+        slots[0].customName = "Plan Large";
+        slots[0].ssid = "DIRECT-TEST1:ILCE-7RM3";
+        slots[0].password = "Pass1234";
+        slots[5].customName = "Contrechamp";
+        slots[5].ssid = "DIRECT-TEST6:ILCE-7RM3";
+        slots[5].password = "Pass6789";
+
+        if (!rcp::RcpCameraManager::saveConfigToFile(testCfg, slots, 2)) {
+            std::fprintf(stderr, "SELF-TEST FAILED: saveConfigToFile a echoue.\n");
+            return 1;
+        }
+        std::array<rcp::RcpCameraSlot, rcp::kMaxRcpCameras> loaded;
+        int loadedActive = -1;
+        if (!rcp::RcpCameraManager::loadConfigFromFile(testCfg, loaded, &loadedActive) ||
+            loadedActive != 2 ||
+            loaded[0].customName != "Plan Large" ||
+            loaded[0].ssid != "DIRECT-TEST1:ILCE-7RM3" ||
+            loaded[0].password != "Pass1234" ||
+            loaded[5].customName != "Contrechamp" ||
+            loaded[5].password != "Pass6789") {
+            std::filesystem::remove(testCfg, ec);
+            std::fprintf(stderr, "SELF-TEST FAILED: loadConfigFromFile roundtrip incorrect.\n");
+            return 1;
+        }
+        std::filesystem::remove(testCfg, ec);
+    }
+
+    std::printf("SELF-TEST PASSED (LiveviewParser + ZoomInterpolator + BleProtocol + Rcp6CamConfig)\n");
     return 0;
 }
 
@@ -160,6 +200,7 @@ int main(int argc, char** argv) {
 
     // Controleur Sony Wi-Fi : tente la connexion a7R III puis bascule auto en Simulation
     sony::SonyWifiController sonyController;
+    rcp::RcpCameraManager rcpManager(&sonyController);
     sonyController.connectAsync("192.168.122.1", 8080, true, false);
 
     sony::LiveviewFrame activeFrame;
@@ -185,7 +226,7 @@ int main(int argc, char** argv) {
         ImGui_ImplGlfw_NewFrame();
         ImGui::NewFrame();
 
-        uiController.render(window, sonyController, videoEngine);
+        uiController.render(window, sonyController, videoEngine, rcpManager);
 
         ImGui::Render();
         int displayW = 0;
@@ -199,6 +240,7 @@ int main(int argc, char** argv) {
         glfwSwapBuffers(window);
     }
 
+    rcpManager.shutdown();
     sonyController.disconnect();
     videoEngine.shutdown();
 

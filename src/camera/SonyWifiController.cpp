@@ -1540,4 +1540,8 @@ void SonyWifiController::simulationLoop() {
     }
 }
 
+void SonyWifiController::logExternal(const std::string& entry) {
+    appendLog(entry);
+}
+
 } // namespace sony
