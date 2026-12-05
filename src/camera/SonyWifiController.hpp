@@ -1,6 +1,7 @@
 #pragma once
 
 #include "camera/LiveviewParser.hpp"
+#include "camera/SonyBleController.hpp"
 
 #include <atomic>
 #include <condition_variable>
@@ -46,6 +47,7 @@ struct TimedZoomRequest {
     float targetPercent = 100.0f;       // 0.0% (1.0x) a 100.0% (2.0x Clear Image Zoom)
     int pulseOnMs = 90;                 // Duree active d'une impulsion (mode PulseTrain)
     int pulseOffMs = 140;               // Pause entre impulsions (mode PulseTrain)
+    uint8_t bleSpeed = 0x30;            // Vitesse zoom BLE RMT-P1BT (0x10..0x7F)
 };
 
 struct SsdpDiscoveryResult {
@@ -101,6 +103,13 @@ struct CameraState {
     uint64_t framesReceived = 0;
     uint64_t resyncCount = 0;
 
+    // Bluetooth BLE (Sony RMT-P1BT)
+    BleConnectionState bleState = BleConnectionState::Disconnected;
+    std::string bleStatusText = "BLE deconnecte";
+    std::string bleDeviceName;
+    std::vector<BleDiscoveredDevice> bleDiscoveredDevices;
+    uint8_t bleZoomSpeed = 0x30;
+
     // Journal recent des commandes / reponses JSON-RPC
     std::vector<std::string> recentLogs;
 };
@@ -144,7 +153,15 @@ public:
     void disconnect();
 
     /**
-     * @brief Controle direct du zoom camera (actZoom).
+     * @brief Controle Bluetooth BLE Sony RMT-P1BT (Clear Image Zoom sans objectif PZ).
+     */
+    void startBleScan();
+    void connectBleDevice(uint64_t bluetoothAddress);
+    void disconnectBle();
+    void setBleZoomSpeed(uint8_t speed);
+
+    /**
+     * @brief Controle direct du zoom camera (BLE prioritaire, sinon Simulation / Wi-Fi actZoom).
      */
     void actZoom(ZoomDirection direction, ZoomMovement movement);
 
@@ -213,11 +230,13 @@ private:
     std::string fetchHttpText(const std::string& host, int port, const std::string& path, int timeoutMs);
 
     void appendLog(const std::string& entry);
+    void refreshExposureCandidates();
     void setSimulatedZoomClamped(float newZoom);
     void enqueueCommand(std::function<void()> task);
     void commandWorkerLoop();
 
     LiveviewParser liveviewParser_;
+    SonyBleController bleController_;
 
     mutable std::mutex stateMutex_;
     CameraState state_;

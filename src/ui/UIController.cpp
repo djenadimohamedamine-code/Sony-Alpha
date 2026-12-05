@@ -439,13 +439,72 @@ void UIController::renderControlSidebar(
     ImGui::Spacing();
 
     // =========================================================================
-    // 2. ZOOM CAMERA (SORTIE CLEAN HDMI 1920x1080)
+    // 2. ZOOM CAMERA BLE (SONY RMT-P1BT - CLEAR IMAGE ZOOM SANS OBJECTIF PZ)
     // =========================================================================
-    if (ImGui::CollapsingHeader("ZOOM CAMERA (SORTIE HDMI 1080P)", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (ImGui::CollapsingHeader("ZOOM CAMERA BLE (SONY RMT-P1BT)", ImGuiTreeNodeFlags_DefaultOpen)) {
+        ImVec4 bleCol(0.65f, 0.68f, 0.74f, 1.0f);
+        if (state.bleState == sony::BleConnectionState::Connected) {
+            bleCol = ImVec4(0.18f, 0.85f, 0.45f, 1.0f);
+        } else if (state.bleState == sony::BleConnectionState::Scanning ||
+                   state.bleState == sony::BleConnectionState::Connecting) {
+            bleCol = ImVec4(0.95f, 0.80f, 0.22f, 1.0f);
+        } else if (state.bleState == sony::BleConnectionState::Unavailable) {
+            bleCol = ImVec4(0.92f, 0.30f, 0.28f, 1.0f);
+        }
+        ImGui::TextColored(bleCol, "BLE: %s", state.bleStatusText.c_str());
+
+        const float bleHalfW = (ImGui::GetContentRegionAvail().x - 8.0f) * 0.5f;
+        const bool bleBusy =
+            (state.bleState == sony::BleConnectionState::Scanning ||
+             state.bleState == sony::BleConnectionState::Connecting);
+        if (bleBusy) {
+            ImGui::BeginDisabled();
+        }
+        if (ImGui::Button(state.bleState == sony::BleConnectionState::Scanning ? "Scan BLE..." : "Scanner BLE",
+                          ImVec2(bleHalfW, 0.0f))) {
+            camera.startBleScan();
+        }
+        if (bleBusy) {
+            ImGui::EndDisabled();
+        }
+        ImGui::SameLine();
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.45f, 0.18f, 0.18f, 1.0f));
+        if (ImGui::Button("Off BLE", ImVec2(bleHalfW, 0.0f))) {
+            camera.disconnectBle();
+        }
+        ImGui::PopStyleColor();
+
+        if (state.bleState != sony::BleConnectionState::Connected && !state.bleDiscoveredDevices.empty()) {
+            ImGui::TextDisabled("Boitiers BLE detectes :");
+            for (size_t i = 0; i < state.bleDiscoveredDevices.size(); ++i) {
+                const auto& dev = state.bleDiscoveredDevices[i];
+                char devLabel[160]{};
+                if (dev.isPaired) {
+                    std::snprintf(devLabel, sizeof(devLabel), "Connecter: %s [Jumele]##ble_%zu", dev.name.c_str(), i);
+                } else {
+                    std::snprintf(devLabel, sizeof(devLabel), "Connecter: %s (%d dBm)##ble_%zu", dev.name.c_str(), dev.rssi, i);
+                }
+                if (ImGui::Button(devLabel, ImVec2(-1.0f, 0.0f))) {
+                    camera.connectBleDevice(dev.address);
+                }
+            }
+        }
+
+        int bleSpeedInt = static_cast<int>(state.bleZoomSpeed);
+        const int speedPct = static_cast<int>(std::round(
+            (static_cast<double>(std::clamp(bleSpeedInt, 0x10, 0x7F) - 0x10) / static_cast<double>(0x7F - 0x10)) * 100.0
+        ));
+        char speedFormat[48]{};
+        std::snprintf(speedFormat, sizeof(speedFormat), "0x%02X (%d%%%%)", bleSpeedInt, speedPct);
+        if (ImGui::SliderInt("Vitesse BLE", &bleSpeedInt, 0x10, 0x7F, speedFormat)) {
+            camera.setBleZoomSpeed(static_cast<uint8_t>(bleSpeedInt));
+        }
+
+        ImGui::Spacing();
         const float btnHalfW = (ImGui::GetContentRegionAvail().x - 8.0f) * 0.5f;
 
-        // Bouton maintenu ZOOM OUT (-)
-        ImGui::Button("ZOOM OUT (-)", ImVec2(btnHalfW, 38.0f));
+        // Bouton maintenu PULL-OUT (-)
+        ImGui::Button("PULL-OUT (-)", ImVec2(btnHalfW, 38.0f));
         if (ImGui::IsItemActivated()) {
             holdingZoomOut_ = true;
             camera.actZoom(sony::ZoomDirection::Out, sony::ZoomMovement::Start);
@@ -459,8 +518,8 @@ void UIController::renderControlSidebar(
 
         ImGui::SameLine();
 
-        // Bouton maintenu ZOOM IN (+)
-        ImGui::Button("ZOOM IN (+)", ImVec2(btnHalfW, 38.0f));
+        // Bouton maintenu PUSH-IN (+)
+        ImGui::Button("PUSH-IN (+)", ImVec2(btnHalfW, 38.0f));
         if (ImGui::IsItemActivated()) {
             holdingZoomIn_ = true;
             camera.actZoom(sony::ZoomDirection::In, sony::ZoomMovement::Start);
@@ -473,11 +532,11 @@ void UIController::renderControlSidebar(
         }
 
         // Micro-pas 1shot
-        if (ImGui::Button("1-Shot Out", ImVec2(btnHalfW, 0.0f))) {
+        if (ImGui::Button("1-Shot (-)", ImVec2(btnHalfW, 0.0f))) {
             camera.actZoom(sony::ZoomDirection::Out, sony::ZoomMovement::OneShot);
         }
         ImGui::SameLine();
-        if (ImGui::Button("1-Shot In", ImVec2(btnHalfW, 0.0f))) {
+        if (ImGui::Button("1-Shot (+)", ImVec2(btnHalfW, 0.0f))) {
             camera.actZoom(sony::ZoomDirection::In, sony::ZoomMovement::OneShot);
         }
 
@@ -509,6 +568,7 @@ void UIController::renderControlSidebar(
             req.targetPercent = targetZoomPercent_;
             req.pulseOnMs = pulseOnMs_;
             req.pulseOffMs = pulseOffMs_;
+            req.bleSpeed = state.bleZoomSpeed;
             camera.startTimedZoom(req);
         }
         ImGui::SameLine();
@@ -523,6 +583,7 @@ void UIController::renderControlSidebar(
             req.targetPercent = targetZoomPercent_;
             req.pulseOnMs = pulseOnMs_;
             req.pulseOffMs = pulseOffMs_;
+            req.bleSpeed = state.bleZoomSpeed;
             camera.startTimedZoom(req);
         }
         ImGui::SameLine();

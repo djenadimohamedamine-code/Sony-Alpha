@@ -1,4 +1,5 @@
 #include "camera/LiveviewParser.hpp"
+#include "camera/SonyBleController.hpp"
 #include "camera/SonyWifiController.hpp"
 #include "ui/UIController.hpp"
 #include "video/VideoEngine.hpp"
@@ -84,7 +85,15 @@ int runSelfTests() {
         return 1;
     }
 
-    std::printf("SELF-TEST PASSED (LiveviewParser + ZoomInterpolator)\n");
+    // 3. Test bornes vitesse BLE RMT-P1BT
+    if (sony::SonyBleController::clampSpeed(0x00) != 0x10 ||
+        sony::SonyBleController::clampSpeed(0xFF) != 0x7F ||
+        sony::SonyBleController::clampSpeed(0x30) != 0x30) {
+        std::fprintf(stderr, "SELF-TEST FAILED: clampSpeed BLE incorrect.\n");
+        return 1;
+    }
+
+    std::printf("SELF-TEST PASSED (LiveviewParser + ZoomInterpolator + BleProtocol)\n");
     return 0;
 }
 

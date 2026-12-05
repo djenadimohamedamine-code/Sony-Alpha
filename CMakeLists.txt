@@ -98,6 +98,7 @@ find_package(OpenGL REQUIRED)
 add_executable(SonyA7R3_Control
     src/main.cpp
     src/camera/LiveviewParser.cpp
+    src/camera/SonyBleController.cpp
     src/camera/SonyWifiController.cpp
     src/video/VideoEngine.cpp
     src/ui/UIController.cpp
@@ -130,6 +131,7 @@ endif()
 
 if(MSVC)
     target_compile_options(SonyA7R3_Control PRIVATE /W4 /permissive- /utf-8 /EHsc)
+    target_link_libraries(SonyA7R3_Control PRIVATE windowsapp)
 else()
     target_compile_options(SonyA7R3_Control PRIVATE -Wall -Wextra -Wpedantic)
     if(MINGW)

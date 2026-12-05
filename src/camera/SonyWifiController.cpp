@@ -139,11 +139,29 @@ void drawSimRect(
 
 SonyWifiController::SonyWifiController() {
     ensureWinsock();
+    bleController_.setStateCallback(
+        [this](BleConnectionState bleState,
+               const std::string& statusText,
+               const std::string& deviceName,
+               const std::vector<BleDiscoveredDevice>& devices) {
+            std::lock_guard<std::mutex> lock(stateMutex_);
+            state_.bleState = bleState;
+            state_.bleStatusText = statusText;
+            state_.bleDeviceName = deviceName;
+            state_.bleDiscoveredDevices = devices;
+        }
+    );
+    bleController_.setLogCallback([this](const std::string& msg) {
+        appendLog(msg);
+    });
     cmdThread_ = std::thread(&SonyWifiController::commandWorkerLoop, this);
-    appendLog("Controleur Sony ILCE-7RM3 initialise.");
+    appendLog("Controleur Sony ILCE-7RM3 initialise (Wi-Fi + BLE RMT-P1BT).");
 }
 
 SonyWifiController::~SonyWifiController() {
+    bleController_.setStateCallback({});
+    bleController_.setLogCallback({});
+    bleController_.disconnect();
     disconnect();
     {
         std::lock_guard<std::mutex> lock(cmdMutex_);
@@ -153,6 +171,27 @@ SonyWifiController::~SonyWifiController() {
     if (cmdThread_.joinable()) {
         cmdThread_.join();
     }
+}
+
+void SonyWifiController::startBleScan() {
+    bleController_.startScan();
+}
+
+void SonyWifiController::connectBleDevice(uint64_t bluetoothAddress) {
+    bleController_.connectToDevice(bluetoothAddress);
+}
+
+void SonyWifiController::disconnectBle() {
+    if (getSnapshot().timedZoomRunning) {
+        stopTimedZoom();
+    }
+    bleController_.disconnect();
+}
+
+void SonyWifiController::setBleZoomSpeed(uint8_t speed) {
+    const uint8_t clamped = SonyBleController::clampSpeed(speed);
+    std::lock_guard<std::mutex> lock(stateMutex_);
+    state_.bleZoomSpeed = clamped;
 }
 
 void SonyWifiController::enqueueCommand(std::function<void()> task) {
@@ -514,13 +553,83 @@ bool SonyWifiController::initializeRealCameraSession(
 
     appendLog("Session Sony active. Liveview: " + liveviewUrl);
 
-    // 3. Demarre le parseur binaire MJPEG Liveview dans son thread dedie
+    // 3. Recupere les plages reelles d'exposition supportees par l'objectif / mode molette
+    refreshExposureCandidates();
+
+    // 4. Demarre le parseur binaire MJPEG Liveview dans son thread dedie
     sessionActive_.store(true, std::memory_order_release);
     liveviewParser_.startStream(liveviewUrl);
 
-    // 4. Demarre le thread de polling getEvent
+    // 5. Demarre le thread de polling getEvent
     eventThread_ = std::thread(&SonyWifiController::eventPollingLoop, this);
     return true;
+}
+
+void SonyWifiController::refreshExposureCandidates() {
+    auto fRes = sendJsonRpc("getAvailableFNumber", "[]", 1200);
+    if (fRes.ok) {
+        try {
+            auto parsed = json::parse(fRes.rawJson);
+            if (parsed.contains("result") && parsed["result"].is_array()) {
+                std::lock_guard<std::mutex> lock(stateMutex_);
+                if (!parsed["result"].empty() && parsed["result"][0].is_string()) {
+                    state_.currentFNumber = parsed["result"][0].get<std::string>();
+                }
+                if (parsed["result"].size() > 1 && parsed["result"][1].is_array()) {
+                    std::vector<std::string> list;
+                    for (const auto& v : parsed["result"][1]) {
+                        if (v.is_string()) list.push_back(v.get<std::string>());
+                    }
+                    if (!list.empty()) state_.fNumberCandidates = std::move(list);
+                }
+            }
+        } catch (...) {
+        }
+    } else {
+        appendLog("getAvailableFNumber refuse (" + fRes.errorMessage + ") — molette en A/M ?");
+    }
+
+    auto isoRes = sendJsonRpc("getAvailableIsoSpeedRate", "[]", 1200);
+    if (isoRes.ok) {
+        try {
+            auto parsed = json::parse(isoRes.rawJson);
+            if (parsed.contains("result") && parsed["result"].is_array()) {
+                std::lock_guard<std::mutex> lock(stateMutex_);
+                if (!parsed["result"].empty() && parsed["result"][0].is_string()) {
+                    state_.currentIso = parsed["result"][0].get<std::string>();
+                }
+                if (parsed["result"].size() > 1 && parsed["result"][1].is_array()) {
+                    std::vector<std::string> list;
+                    for (const auto& v : parsed["result"][1]) {
+                        if (v.is_string()) list.push_back(v.get<std::string>());
+                    }
+                    if (!list.empty()) state_.isoCandidates = std::move(list);
+                }
+            }
+        } catch (...) {
+        }
+    }
+
+    auto spdRes = sendJsonRpc("getAvailableShutterSpeed", "[]", 1200);
+    if (spdRes.ok) {
+        try {
+            auto parsed = json::parse(spdRes.rawJson);
+            if (parsed.contains("result") && parsed["result"].is_array()) {
+                std::lock_guard<std::mutex> lock(stateMutex_);
+                if (!parsed["result"].empty() && parsed["result"][0].is_string()) {
+                    state_.currentShutterSpeed = parsed["result"][0].get<std::string>();
+                }
+                if (parsed["result"].size() > 1 && parsed["result"][1].is_array()) {
+                    std::vector<std::string> list;
+                    for (const auto& v : parsed["result"][1]) {
+                        if (v.is_string()) list.push_back(v.get<std::string>());
+                    }
+                    if (!list.empty()) state_.shutterSpeedCandidates = std::move(list);
+                }
+            }
+        } catch (...) {
+        }
+    }
 }
 
 void SonyWifiController::startSimulationMode(const std::string& reason) {
@@ -771,8 +880,14 @@ void SonyWifiController::setSimulatedZoomClamped(float newZoom) {
 }
 
 void SonyWifiController::actZoom(ZoomDirection direction, ZoomMovement movement) {
-    if (!sessionActive_.load(std::memory_order_acquire) ||
-        stopRequested_.load(std::memory_order_acquire)) {
+    const bool bleConnected = bleController_.isConnected();
+    const bool simActive = simActive_.load(std::memory_order_acquire);
+    const bool wifiActive =
+        sessionActive_.load(std::memory_order_acquire) &&
+        !stopRequested_.load(std::memory_order_acquire);
+
+    if (!bleConnected && !simActive && !wifiActive) {
+        appendLog("Zoom BLE requis : cliquez sur Scanner BLE (ou activez Wi-Fi / Simulation).");
         return;
     }
 
@@ -781,23 +896,47 @@ void SonyWifiController::actZoom(ZoomDirection direction, ZoomMovement movement)
         lastZoomDir_ = direction;
     }
 
-    const std::string dirStr = (direction == ZoomDirection::In) ? "in" : "out";
+    const bool zoomIn = (direction == ZoomDirection::In);
+    const uint8_t speed = getSnapshot().bleZoomSpeed;
+
+    if (bleConnected) {
+        if (movement == ZoomMovement::Start) {
+            (void)bleController_.sendZoomStart(zoomIn, speed);
+        } else if (movement == ZoomMovement::Stop) {
+            (void)bleController_.sendZoomStop(zoomIn);
+        } else {
+            (void)bleController_.sendZoomOneShot(zoomIn, speed, 150);
+        }
+        return;
+    }
+
+    const std::string dirStr = zoomIn ? "in" : "out";
     std::string moveStr = "1shot";
     if (movement == ZoomMovement::Start) moveStr = "start";
     else if (movement == ZoomMovement::Stop) moveStr = "stop";
 
-    if (simActive_.load(std::memory_order_acquire)) {
+    if (simActive) {
         if (movement == ZoomMovement::Start) {
-            simZoomDirection_.store(direction == ZoomDirection::In ? 1 : -1, std::memory_order_release);
+            simZoomDirection_.store(zoomIn ? 1 : -1, std::memory_order_release);
             simZoomMoving_.store(true, std::memory_order_release);
         } else if (movement == ZoomMovement::Stop) {
             simZoomMoving_.store(false, std::memory_order_release);
             simZoomDirection_.store(0, std::memory_order_release);
         } else {
-            const float delta = (direction == ZoomDirection::In) ? 3.5f : -3.5f;
+            const float delta = zoomIn ? 3.5f : -3.5f;
             setSimulatedZoomClamped(getSnapshot().zoomPercent + delta);
         }
-        appendLog("SIM actZoom([\"" + dirStr + "\", \"" + moveStr + "\"])");
+        char hexBuf[64]{};
+        const uint8_t clamped = SonyBleController::clampSpeed(speed);
+        if (movement == ZoomMovement::Start) {
+            std::snprintf(hexBuf, sizeof(hexBuf), "SIM BLE TX [02 %02X %02X]", zoomIn ? 0x45 : 0x47, clamped);
+        } else if (movement == ZoomMovement::Stop) {
+            std::snprintf(hexBuf, sizeof(hexBuf), "SIM BLE TX [02 %02X 00]", zoomIn ? 0x44 : 0x46);
+        } else {
+            std::snprintf(hexBuf, sizeof(hexBuf), "SIM BLE 1-Shot [02 %02X %02X] -> [02 %02X 00]",
+                          zoomIn ? 0x45 : 0x47, clamped, zoomIn ? 0x44 : 0x46);
+        }
+        appendLog(hexBuf);
         return;
     }
 
@@ -812,18 +951,28 @@ void SonyWifiController::actZoom(ZoomDirection direction, ZoomMovement movement)
             appendLog("actZoom([\"" + dirStr + "\", \"" + moveStr + "\"]) OK (" +
                       std::to_string(static_cast<int>(res.latencyMs)) + " ms)");
         } else {
-            appendLog("actZoom erreur: " + res.errorMessage);
+            appendLog("actZoom Wi-Fi erreur: " + res.errorMessage + " (astuce: utilisez Scanner BLE)");
         }
     });
 }
 
 void SonyWifiController::startTimedZoom(const TimedZoomRequest& request) {
-    if (!sessionActive_.load(std::memory_order_acquire) ||
-        stopRequested_.load(std::memory_order_acquire)) {
+    const bool bleConnected = bleController_.isConnected();
+    const bool simActive = simActive_.load(std::memory_order_acquire);
+    const bool wifiActive =
+        sessionActive_.load(std::memory_order_acquire) &&
+        !stopRequested_.load(std::memory_order_acquire);
+
+    if (!bleConnected && !simActive && !wifiActive) {
+        appendLog("Sequenceur BLE : connectez la camera en Bluetooth BLE ou activez la Simulation.");
         return;
     }
 
     stopTimedZoom();
+
+    TimedZoomRequest adjustedReq = request;
+    adjustedReq.bleSpeed = SonyBleController::clampSpeed(request.bleSpeed);
+    setBleZoomSpeed(adjustedReq.bleSpeed);
 
     uint64_t gen = 0;
     {
@@ -831,19 +980,22 @@ void SonyWifiController::startTimedZoom(const TimedZoomRequest& request) {
         gen = ++zoomSeqGeneration_;
         zoomSeqRunning_ = true;
         zoomSeqMotorActive_ = false;
-        lastZoomDir_ = request.direction;
+        lastZoomDir_ = adjustedReq.direction;
     }
 
     {
         std::lock_guard<std::mutex> lock(stateMutex_);
+        char speedBuf[16]{};
+        std::snprintf(speedBuf, sizeof(speedBuf), "[0x%02X] ", adjustedReq.bleSpeed);
         state_.timedZoomRunning = true;
         state_.timedZoomProgress = 0.0f;
         state_.timedZoomLabel =
-            std::string(request.direction == ZoomDirection::In ? "Auto Push-In " : "Auto Pull-Out ") +
-            (request.mode == TimedZoomMode::PulseTrain ? "(Impulsions)" : "(Continu)");
+            std::string(adjustedReq.direction == ZoomDirection::In ? "BLE Push-In " : "BLE Pull-Out ") +
+            speedBuf +
+            (adjustedReq.mode == TimedZoomMode::PulseTrain ? "(Impulsions)" : "(Continu)");
     }
 
-    zoomSeqThread_ = std::thread(&SonyWifiController::timedZoomWorker, this, request, gen);
+    zoomSeqThread_ = std::thread(&SonyWifiController::timedZoomWorker, this, adjustedReq, gen);
 }
 
 void SonyWifiController::stopTimedZoom() {
@@ -874,10 +1026,12 @@ void SonyWifiController::stopTimedZoom() {
         state_.timedZoomLabel.clear();
     }
 
-    // N'envoie jamais actZoom("stop") si la session est arretee ou en cours de deconnexion
-    if (shouldSendStop &&
-        sessionActive_.load(std::memory_order_acquire) &&
-        !stopRequested_.load(std::memory_order_acquire)) {
+    const bool canSendStop =
+        bleController_.isConnected() ||
+        simActive_.load(std::memory_order_acquire) ||
+        (sessionActive_.load(std::memory_order_acquire) && !stopRequested_.load(std::memory_order_acquire));
+
+    if (shouldSendStop && canSendStop) {
         actZoom(dirToStop, ZoomMovement::Stop);
     }
 }
@@ -887,10 +1041,14 @@ void SonyWifiController::timedZoomWorker(TimedZoomRequest request, uint64_t sequ
     const auto startTime = std::chrono::steady_clock::now();
     const auto totalDur = std::chrono::duration<double>(totalSec);
 
-    auto shouldAbortLocked = [this, sequenceId]() {
-        return stopRequested_.load(std::memory_order_acquire) ||
-               !sessionActive_.load(std::memory_order_acquire) ||
-               zoomSeqGeneration_ != sequenceId;
+    auto canRun = [this]() {
+        return bleController_.isConnected() ||
+               simActive_.load(std::memory_order_acquire) ||
+               (sessionActive_.load(std::memory_order_acquire) && !stopRequested_.load(std::memory_order_acquire));
+    };
+
+    auto shouldAbortLocked = [this, sequenceId, &canRun]() {
+        return !canRun() || zoomSeqGeneration_ != sequenceId;
     };
 
     auto shouldAbort = [this, &shouldAbortLocked]() {
@@ -898,25 +1056,41 @@ void SonyWifiController::timedZoomWorker(TimedZoomRequest request, uint64_t sequ
         return shouldAbortLocked();
     };
 
-    auto stopMotorIfActive = [this, dir = request.direction]() {
+    auto sendZoomStep = [this, &request](ZoomMovement movement) {
+        if (bleController_.isConnected()) {
+            const bool zoomIn = (request.direction == ZoomDirection::In);
+            if (movement == ZoomMovement::Start) {
+                (void)bleController_.sendZoomStart(zoomIn, request.bleSpeed);
+            } else if (movement == ZoomMovement::Stop) {
+                (void)bleController_.sendZoomStop(zoomIn);
+            }
+            return;
+        }
+        actZoom(request.direction, movement);
+    };
+
+    auto stopMotorIfActive = [this, &canRun, &sendZoomStep]() {
         bool wasMotorActive = false;
         {
             std::lock_guard<std::mutex> seqLock(zoomSeqMutex_);
             wasMotorActive = zoomSeqMotorActive_;
             zoomSeqMotorActive_ = false;
         }
-        if (wasMotorActive &&
-            sessionActive_.load(std::memory_order_acquire) &&
-            !stopRequested_.load(std::memory_order_acquire)) {
-            actZoom(dir, ZoomMovement::Stop);
+        if (wasMotorActive && canRun()) {
+            sendZoomStep(ZoomMovement::Stop);
         }
     };
 
-    appendLog(
-        std::string("Sequenceur Zoom demarre : ") +
-        (request.direction == ZoomDirection::In ? "Push-In " : "Pull-Out ") +
-        std::to_string(totalSec).substr(0, 4) + "s"
+    char startMsg[96]{};
+    std::snprintf(
+        startMsg,
+        sizeof(startMsg),
+        "Sequenceur Zoom demarre : %s %.1fs (vitesse 0x%02X)",
+        request.direction == ZoomDirection::In ? "Push-In" : "Pull-Out",
+        totalSec,
+        request.bleSpeed
     );
+    appendLog(startMsg);
 
     if (request.mode == TimedZoomMode::ContinuousSweep) {
         if (!shouldAbort()) {
@@ -925,7 +1099,7 @@ void SonyWifiController::timedZoomWorker(TimedZoomRequest request, uint64_t sequ
                 lastZoomDir_ = request.direction;
                 zoomSeqMotorActive_ = true;
             }
-            actZoom(request.direction, ZoomMovement::Start);
+            sendZoomStep(ZoomMovement::Start);
         }
 
         while (!shouldAbort()) {
@@ -941,19 +1115,15 @@ void SonyWifiController::timedZoomWorker(TimedZoomRequest request, uint64_t sequ
             if (progress >= 1.0) {
                 break;
             }
-            if (request.useTargetPercent) {
-                if (request.direction == ZoomDirection::In && snap.zoomPercent >= request.targetPercent) {
-                    break;
-                }
-                if (request.direction == ZoomDirection::Out && snap.zoomPercent <= request.targetPercent) {
-                    break;
-                }
-            } else {
-                if (request.direction == ZoomDirection::In && snap.zoomPercent >= 99.8f) {
-                    break;
-                }
-                if (request.direction == ZoomDirection::Out && snap.zoomPercent <= 0.2f) {
-                    break;
+
+            // En mode simulation uniquement (ou si cible % explicite demandee hors BLE), arrete sur seuil zoomPercent
+            if (simActive_.load(std::memory_order_acquire) && !bleController_.isConnected()) {
+                if (request.useTargetPercent) {
+                    if (request.direction == ZoomDirection::In && snap.zoomPercent >= request.targetPercent) break;
+                    if (request.direction == ZoomDirection::Out && snap.zoomPercent <= request.targetPercent) break;
+                } else {
+                    if (request.direction == ZoomDirection::In && snap.zoomPercent >= 99.8f) break;
+                    if (request.direction == ZoomDirection::Out && snap.zoomPercent <= 0.2f) break;
                 }
             }
 
@@ -979,7 +1149,7 @@ void SonyWifiController::timedZoomWorker(TimedZoomRequest request, uint64_t sequ
                 lastZoomDir_ = request.direction;
                 zoomSeqMotorActive_ = true;
             }
-            actZoom(request.direction, ZoomMovement::Start);
+            sendZoomStep(ZoomMovement::Start);
 
             {
                 std::unique_lock<std::mutex> lk(zoomSeqMutex_);
@@ -999,9 +1169,11 @@ void SonyWifiController::timedZoomWorker(TimedZoomRequest request, uint64_t sequ
                 state_.timedZoomProgress = static_cast<float>(nowProgress);
             }
 
-            const auto snap = getSnapshot();
-            if (request.direction == ZoomDirection::In && snap.zoomPercent >= 99.8f) break;
-            if (request.direction == ZoomDirection::Out && snap.zoomPercent <= 0.2f) break;
+            if (simActive_.load(std::memory_order_acquire) && !bleController_.isConnected()) {
+                const auto snap = getSnapshot();
+                if (request.direction == ZoomDirection::In && snap.zoomPercent >= 99.8f) break;
+                if (request.direction == ZoomDirection::Out && snap.zoomPercent <= 0.2f) break;
+            }
 
             std::unique_lock<std::mutex> lk(zoomSeqMutex_);
             zoomSeqCv_.wait_for(lk, std::chrono::milliseconds(offMs), [&]() { return shouldAbortLocked(); });
